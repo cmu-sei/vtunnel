@@ -503,50 +503,13 @@ int connect_vsock(int vsock_client_fd, struct sockaddr_vm server_vm,
 	int bytes;
 	int ret;
 
-	int flags = fcntl(vsock_client_fd, F_GETFL, 0);
-	fcntl(vsock_client_fd, F_SETFL, flags | O_NONBLOCK);
-	printf("sleep 1 before connect\n");
-	sleep(1);
 	/* connect to vsock server (remote machine) on vsock client fd */
 	ret = connect(vsock_client_fd, (struct sockaddr *)&server_vm,
-		sizeof(struct sockaddr));
+			sizeof(struct sockaddr));
 	if (ret < 0) {
-		int optval;
-		socklen_t optlen = sizeof(optval);
-		getsockopt(vsock_client_fd, SOL_SOCKET, SO_ERROR, &optval, &optlen);
-		printf("#### %d\n", optval);
 		printf("vtunnel: could not connect to vsock server\n");
 		sock_error("vtunnel: connect");
-		if (optval == 0) {
-			printf("no error? lets look closer...\n");
-			fd_set rfds, wfds;
-			struct timeval tv;
-			int nfds;
-
-			nfds = vsock_client_fd + 1;
-			tv.tv_sec = 10;
-			tv.tv_usec = 0;
-
-			FD_ZERO(&rfds);
-			FD_SET(vsock_client_fd, &rfds);
-			ret = select(nfds, &rfds, &wfds, NULL, &tv);
-			if (ret == 0) {
-				printf("select timeout\n");
-				return -1;
-			} else if (ret < 0) {
-				printf("select failed\n");
-			} else {
-				printf("select ret: %d and may be ready\n", ret);
-
-				if (!FD_ISSET(vsock_client_fd, &wfds)) {
-					printf("socket %d ready to write\n", vsock_client_fd);
-					sleep(1);
-				}
-			}
-		} else {
-			return -1;
-		}
-
+		return -1;
 	} else if (verbose) {
 		printf("vtunnel: connect success to vsock server\n");
 	}
@@ -1742,7 +1705,7 @@ int main(int argc, char *argv[])
 		if (verbose)
 			printf("vtunnel: running on a guest\n");
 	}
-	if ((dst_cid == 1) && (strnlen(dst_name, 256) > 0)) {
+	if (opt_n) {
 		if (verbose)
 			printf("vtunnel: dst name %s\n", dst_name);
 		/* lookup cid (only when on host) */
@@ -1751,9 +1714,6 @@ int main(int argc, char *argv[])
 			printf("vtunnel: could not determine destination\n");
 			_exit(EXIT_FAILURE);
 		}
-	} else if ((dst_cid == 1) && (strnlen(dst_name, 256) <= 0)) {
-		printf("vtunnel: could not determine destination machine\n");
-		show_usage(EXIT_FAILURE);
 	}
 
 	if (verbose) {
