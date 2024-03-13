@@ -85,7 +85,7 @@ void show_usage(int exval)
 	printf("  -v, --verbose		print verbose output\n");
 	printf("  -V, --version		print version and exit\n");
 	printf("  -s, --server		program will run in server mode\n");
-	printf("  -t, --tcp		tunnel will be TCP (default\n");
+	printf("  -t, --tcp		tunnel will be TCP (default)\n");
 	printf("  -u, --udp 		tunnel will be UDP\n");
 	printf("  -b, --background	daemonize and return bound port\n");
 	printf("  -l, --local-ip	local bind address for the tunnel\n");
@@ -1138,7 +1138,11 @@ void *run_as_client(void *arg) {
 
 	/* bind local ip socket */
 	/* TODO: consider a commandline arg to set the max or not doing this */
-	while (bound_local_port < 0) {
+	while (bound_local_port < 0){
+		if (local_port < 0 || local_port > 65535) {
+			printf("vtunnel: invalid local port\n");
+			_exit(EXIT_FAILURE);
+		}
 		ret = bind(local_server_fd, (struct sockaddr *)&local_server,
 			sizeof(struct sockaddr));
 		if (ret < 0) {
@@ -1417,6 +1421,7 @@ int main(int argc, char *argv[])
 	int opt;
 	int long_index;
 	int host;
+	int guest;
 	char proto[4];
 	int auth;
 	int opt_t;
@@ -1478,6 +1483,7 @@ int main(int argc, char *argv[])
 	vmware = 0;
 	virtio = 0;
 	host = 0;
+	guest = 0;
 	memset(&local_address, 0, INET_ADDRSTRLEN);
 	memset(&dst_name, 0, 256);
 	memset(&dst_address, 0, INET_ADDRSTRLEN);
@@ -1549,15 +1555,28 @@ int main(int argc, char *argv[])
 #endif
 
 	/* check for host */
-	if (esx)
+	if (esx) {
 		host = 1;
-	else if (virtio && (my_cid == 0))
+	} else if (my_cid == 2) {
 		host = 1;
-	else if (my_cid == 2)
-		host = 1;
-	else
-		host = 0;
+	} else {
+#ifndef _WIN32
+		char line[256];
+		FILE *file;
+		file = fopen("/sys/devices/virtual/dmi/id/sys_vendor", "r");
+		if (file) {
+			fscanf(file, "%s", line);
+			if ((strncmp(line, "QEMU", 4) == 0) || (strncmp(line, "VMware", 6) == 0)) {
+				printf("vtunnel: verified running on a virtual machine\n");
+				host = 0;
+				guest = 1;
+			}
+			fclose(file);
+		}
+#endif
+	}
 
+	struct in_addr ip;
 	while ((opt = getopt_long(argc, argv, "hVvstubl:p:n:c:r:d:a:A:",
 			long_options, &long_index)) != -1) {
 		switch (opt) {
@@ -1584,6 +1603,10 @@ int main(int argc, char *argv[])
 			opt_l = 1;
 			strncpy(local_address, optarg, INET_ADDRSTRLEN);
 			local_address[15] = '\0';
+			if (inet_pton(AF_INET, optarg, &ip) == 0) {
+				printf("vtunnel: invalid ip address\n");
+				show_usage(EXIT_FAILURE);
+			}
 			break;
 		case 'b':
 			if (windows) {
@@ -1608,6 +1631,10 @@ int main(int argc, char *argv[])
 			opt_r = 1;
 			strncpy(dst_address, optarg, INET_ADDRSTRLEN);
 			dst_address[15] = '\0';
+			if (inet_pton(AF_INET, optarg, &ip) == 0) {
+				printf("vtunnel: invalid ip address\n");
+				show_usage(EXIT_FAILURE);
+			}
 			break;
 		case 'd':
 			opt_d = 1;
@@ -1701,9 +1728,12 @@ int main(int argc, char *argv[])
 	if (host) {
 		if (verbose)
 			printf("vtunnel: running on a host\n");
-	} else {
+	} else if (guest) {
 		if (verbose)
 			printf("vtunnel: running on a guest\n");
+	} else {
+		if (verbose)
+			printf("vtunnel: running on unknown system\n");
 	}
 	if (opt_n) {
 		if (verbose)
