@@ -1553,6 +1553,9 @@ int main(int argc, char *argv[])
 		printf("vtunnel: VMCISock_GetLocalCID() fail %u\n", my_cid);
 	}
 #endif
+	if (my_cid == VMADDR_CID_ANY) {
+		printf("vtunnel: my_cid is VMADDR_CID_ANY\n");
+	}
 
 	/* check for host */
 	if (esx) {
