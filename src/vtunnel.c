@@ -25,6 +25,10 @@ int daemonize;
 int verbose;
 /** for tracking whether we are on esx */
 int esx;
+/** for tracking whether we are on vmware */
+int vmware;
+/** for tracking whether we are using virtio */
+int virtio;
 /** for tracking whether we are on windows */
 int windows;
 /** for accepting vsock connections */
@@ -34,7 +38,7 @@ int af;
 /** for udp or tcp tunnel */
 int udp;
 /** my local cid */
-int my_cid;
+unsigned int my_cid;
 /** for stopping loops and threads */
 int running;
 /** for authentiation of client connections */
@@ -270,8 +274,15 @@ unsigned int get_dst_cid(char *name)
 #else
 	if (esx) {
 		pipe = popen("/bin/esxcli vm process list", "r");
+	} else if (virtio) {
+		int euid = geteuid();
+		if (euid != 0) {
+			printf("vtunnel: must run as root to list vms\n");
+			_exit(EXIT_FAILURE);
+		}
+		pipe = popen("/usr/sbin/qm list", "r");
 	} else {
-		printf("vtunnel: only esx hosts are processed right now\n");
+		printf("vtunnel: only proxmox esx hosts are processed right now\n");
 		return cid;
 	}
 #endif
@@ -293,7 +304,7 @@ unsigned int get_dst_cid(char *name)
 			printf("vtunnel: parse_vmx returned\n");
 #else
 		/* process if cid not yet found and this is config file line */
-		if ((cid == 1) &&
+		if (esx && (cid == 1) &&
 				(strncmp(line, "   Config File:", 15) == 0)) {
 			line_len = strnlen(line, LINE_BUF);
 			memset(vmx, 0, LINE_BUF);
@@ -301,6 +312,21 @@ unsigned int get_dst_cid(char *name)
 			cid = parse_vmx(vmx, name);
 			if (cid != 1)
 				break;
+		} else if (virtio && (cid == 1)) {
+			line_len = strnlen(line, LINE_BUF);
+			line[line_len - 1] = '\0';
+			if (verbose) {
+				printf("vtunnel: processing qm output: '%s'\n", line);
+			}
+			if (strstr(line, name) != NULL) {
+				sscanf(line, "%u", &cid);
+			}
+			if (cid != 1) {
+				if (verbose) {
+					printf("vtunnel: cid for %s: %u\n", name, cid);
+				}
+				break;
+			}
 		}
 #endif
 	}
@@ -1438,7 +1464,6 @@ int main(int argc, char *argv[])
 	int opt_r;
 	int opt_d;
 	int opt_A;
-	int virtio;
 
 #ifdef _WIN32
 	SERVICE_TABLE_ENTRY ServiceTable[] =  {
@@ -1487,6 +1512,7 @@ int main(int argc, char *argv[])
 	af = -1;
 	dst_cid = 1;
 	esx = 0;
+	vmware = 0;
 	virtio = 0;
 	host = 0;
 	memset(&local_address, 0, INET_ADDRSTRLEN);
@@ -1524,12 +1550,16 @@ int main(int argc, char *argv[])
 
 	if (strncmp(uts_buf.sysname, "VMkernel", 8) == 0) {
 		esx = 1;
+		vmware = 1;
 	} else {
-	        struct stat buf_stat;
-	        if (stat("/dev/vhost_vsock", &buf_stat) == 0) {
-	                /* when qemu is used */
-	                virtio = 1;
-	        }
+		struct stat buf_stat;
+		if (stat("/dev/vhost-vsock", &buf_stat) == 0) {
+			/* when qemu is used */
+			if (verbose) {
+				printf("vtunnel: virtio is availble\n");
+			}
+			virtio = 1;
+		}
 	}
 	if (af == -1) {
 		if (verbose)
@@ -1551,7 +1581,7 @@ int main(int argc, char *argv[])
 	}
 	my_cid = VMCISock_GetLocalCID();
 	if (af == -1) {
-		printf("vtunnel: VMCISock_GetLocalCID() fail %d\n", my_cid);
+		printf("vtunnel: VMCISock_GetLocalCID() fail %u\n", my_cid);
 	}
 #endif
 
@@ -1640,12 +1670,6 @@ int main(int argc, char *argv[])
 	if (optind < argc)
 		show_usage(EXIT_FAILURE);
 
-	if (!host && (opt_n || opt_c)) {
-		printf("vtunnel: guest cannot set destination cid\n");
-		printf("vtunnel: my cid: %d\n", my_cid);
-		show_usage(EXIT_FAILURE);
-	}
-
 	/* set auth to default value if not set by user */
 	if (!auth) {
 		strncpy(auth_string, "VTUNNEL", 32);
@@ -1711,23 +1735,13 @@ int main(int argc, char *argv[])
 		dst_port = local_port;
 	}
 
-	if (!host) {
+	if (host) {
 		if (verbose)
-			printf("vtunnel: running as a client\n");
-
-		/* determine if we are using vmci or virtio */
-#ifndef _WIN32
-		if (virtio == 1)
-			/* when qemu is used */
-			dst_cid = 0;
-		else
-			/* when vmci is used */
-			dst_cid = 2;
-#else
-		dst_cid = 2;
-#endif
+			printf("vtunnel: running on a host\n");
+	} else {
+		if (verbose)
+			printf("vtunnel: running on a guest\n");
 	}
-
 	if ((dst_cid == 1) && (strnlen(dst_name, 256) > 0)) {
 		if (verbose)
 			printf("vtunnel: dst name %s\n", dst_name);
@@ -1748,8 +1762,8 @@ int main(int argc, char *argv[])
 		printf("vtunnel:\tlocal_port\t%d\n", local_port);
 		printf("vtunnel:\tdst_address\t%s\n", dst_address);
 		printf("vtunnel:\tdst_port\t%d\n", dst_port);
-		printf("vtunnel:\tlocal cid\t%d\n", my_cid);
-		printf("vtunnel:\tdst_cid\t\t%d\n", dst_cid);
+		printf("vtunnel:\tlocal cid\t%u\n", my_cid);
+		printf("vtunnel:\tdst_cid\t\t%u\n", dst_cid);
 		printf("vtunnel:\tvsock_port\t%d\n", vsock_port);
 		if (udp)
 			printf("vtunnel:\tprotocol:\tcp\n");
