@@ -1,3 +1,4 @@
+0.6.1 - allows dst cid of 0 and 1
 0.6.0 - uses inet_pton to verify addresses
 0.5.8 - increases buffer to 8192 bytes from 4096
 0.5.7 - adds windows server thread return code, removes _exit on thread errors

@@ -67,7 +67,7 @@ int vsock_dev_fd;
  *      @param exval - exit code
  *      @return - void, calls exit()
  */
-void print_help(int exval)
+void show_usage(int exval)
 {
 	printf("vtunnel - vsock tunnel\n\n");
 
@@ -94,10 +94,10 @@ void print_help(int exval)
 	printf("  -A, --accept		acceptable destination\n\n");
 
 
-	printf("Copyright 2018 Carnegie Mellon University. All Rights Reserved.\n\n");
+	printf("Copyright 2018-2024 Carnegie Mellon University. All Rights Reserved.\n\n");
 	printf("NO WARRANTY. THIS CARNEGIE MELLON UNIVERSITY AND SOFTWARE ENGINEERING INSTITUTE MATERIAL IS FURNISHED ON AN \"AS-IS\" BASIS. CARNEGIE MELLON UNIVERSITY MAKES NO WARRANTIES OF ANY KIND, EITHER EXPRESSED OR IMPLIED, AS TO ANY MATTER INCLUDING, BUT NOT LIMITED TO, WARRANTY OF FITNESS FOR PURPOSE OR MERCHANTABILITY, EXCLUSIVITY, OR RESULTS OBTAINED FROM USE OF THE MATERIAL. CARNEGIE MELLON UNIVERSITY DOES NOT MAKE ANY WARRANTY OF ANY KIND WITH RESPECT TO FREEDOM FROM PATENT, TRADEMARK, OR COPYRIGHT INFRINGEMENT.\n\n");
 	printf("Released under a BSD (SEI)-style license, please see LICENSE.txt or contact permission@sei.cmu.edu for full terms.\n\n");
-        printf("Report bugs to <arwelle@cert.org>\n\n");
+	printf("Report bugs to <arwelle@cert.org>\n\n");
 
 	_exit(exval);
 }
@@ -477,13 +477,50 @@ int connect_vsock(int vsock_client_fd, struct sockaddr_vm server_vm,
 	int bytes;
 	int ret;
 
+	int flags = fcntl(vsock_client_fd, F_GETFL, 0);
+	fcntl(vsock_client_fd, F_SETFL, flags | O_NONBLOCK);
+	printf("sleep 1 before connect\n");
+	sleep(1);
 	/* connect to vsock server (remote machine) on vsock client fd */
 	ret = connect(vsock_client_fd, (struct sockaddr *)&server_vm,
 		sizeof(struct sockaddr));
 	if (ret < 0) {
+		int optval;
+		socklen_t optlen = sizeof(optval);
+		getsockopt(vsock_client_fd, SOL_SOCKET, SO_ERROR, &optval, &optlen);
+		printf("#### %d\n", optval);
 		printf("vtunnel: could not connect to vsock server\n");
 		sock_error("vtunnel: connect");
-		return -1;
+		if (optval == 0) {
+			printf("no error? lets look closer...\n");
+			fd_set rfds, wfds;
+			struct timeval tv;
+			int nfds;
+
+			nfds = vsock_client_fd + 1;
+			tv.tv_sec = 10;
+			tv.tv_usec = 0;
+
+			FD_ZERO(&rfds);
+			FD_SET(vsock_client_fd, &rfds);
+			ret = select(nfds, &rfds, &wfds, NULL, &tv);
+			if (ret == 0) {
+				printf("select timeout\n");
+				return -1;
+			} else if (ret < 0) {
+				printf("select failed\n");
+			} else {
+				printf("select ret: %d and may be ready\n", ret);
+
+				if (!FD_ISSET(vsock_client_fd, &wfds)) {
+					printf("socket %d ready to write\n", vsock_client_fd);
+					sleep(1);
+				}
+			}
+		} else {
+			return -1;
+		}
+
 	} else if (verbose) {
 		printf("vtunnel: connect success to vsock server\n");
 	}
@@ -592,7 +629,6 @@ void *client_handler(void *arg)
 
 #ifdef _WIN32
 	pthread_t inet_thread;
-	pthread_t vsock_thread;
 	int ret;
 	int inet_args[2];
 	int vsock_args[2];
@@ -1484,17 +1520,17 @@ int main(int argc, char *argv[])
 	if (ioctl(vsock_dev_fd, IOCTL_VMCI_SOCKETS_GET_AF_VALUE, &af) < 0)
 		perror("vtunnel: ioctl IOCTL_VMCI_SOCKETS_GET_AF_VALUE");
 
-	struct stat buf_stat;
-	if (stat("/sys/module/vhost_vsock", &buf_stat) == 0) {
-		/* when qemu is used */
-		virtio = 1;
-	}
-
 	uname(&uts_buf);
 
-	if (strncmp(uts_buf.sysname, "VMkernel", 8) == 0)
+	if (strncmp(uts_buf.sysname, "VMkernel", 8) == 0) {
 		esx = 1;
-
+	} else {
+	        struct stat buf_stat;
+	        if (stat("/dev/vhost_vsock", &buf_stat) == 0) {
+	                /* when qemu is used */
+	                virtio = 1;
+	        }
+	}
 	if (af == -1) {
 		if (verbose)
 			printf("vtunnel: could not get af_vsock via ioctl\n");
@@ -1533,7 +1569,7 @@ int main(int argc, char *argv[])
 			long_options, &long_index)) != -1) {
 		switch (opt) {
 		case 'h':
-			print_help(EXIT_SUCCESS);
+			show_usage(EXIT_SUCCESS);
 			break;
 		case 'V':
 			printf("vtunnel: version %s\n", VERSION_STR);
@@ -1574,13 +1610,6 @@ int main(int argc, char *argv[])
 		case 'c':
 			opt_c = 1;
 			dst_cid = atoi(optarg);
-			if (dst_cid == 1) {
-				printf("vtunnel: cannot set dst_cid to reserved value 1\n");
-				_exit(EXIT_FAILURE);
-			} else if (host && (dst_cid == 0)) {
-				printf("vtunnel: host cannot connect to reserved value 0\n");
-				_exit(EXIT_FAILURE);
-			}
 			break;
 		case 'r':
 			opt_r = 1;
@@ -1602,19 +1631,19 @@ int main(int argc, char *argv[])
 			accept_string[18] = '\0';
 			if (check_address(accept_string) < 0) {
 				printf("vtunnel: invalid address for accept\n");
-				print_help(EXIT_FAILURE);
+				show_usage(EXIT_FAILURE);
 			}
 			break;
 		}
 	}
 
 	if (optind < argc)
-		print_help(EXIT_FAILURE);
+		show_usage(EXIT_FAILURE);
 
 	if (!host && (opt_n || opt_c)) {
 		printf("vtunnel: guest cannot set destination cid\n");
 		printf("vtunnel: my cid: %d\n", my_cid);
-		print_help(EXIT_FAILURE);
+		show_usage(EXIT_FAILURE);
 	}
 
 	/* set auth to default value if not set by user */
@@ -1639,7 +1668,7 @@ int main(int argc, char *argv[])
 		if (udp || opt_t || opt_l || opt_p || opt_r || opt_d ||
 				opt_n || opt_c) {
 			printf("vtunnel: invalid option set for server mode\n");
-			print_help(EXIT_FAILURE);
+			show_usage(EXIT_FAILURE);
 		}
 
 		if (daemonize && verbose && !windows) {
@@ -1668,14 +1697,14 @@ int main(int argc, char *argv[])
 		/* validate options */
 		if (opt_A) {
 			printf("vtunnel: invalid option set for client mode\n");
-			print_help(EXIT_FAILURE);
+			show_usage(EXIT_FAILURE);
 		}
 	}
 
 	/* make sure we get required args */
 	if ((!dst_port) && (!local_port)) {
 		printf("vtunnel: neither local nor destination port set\n");
-		print_help(EXIT_FAILURE);
+		show_usage(EXIT_FAILURE);
 	} else if (dst_port && (!local_port)) {
 		local_port = dst_port;
 	} else if (local_port && (!dst_port)) {
@@ -1710,7 +1739,7 @@ int main(int argc, char *argv[])
 		}
 	} else if ((dst_cid == 1) && (strnlen(dst_name, 256) <= 0)) {
 		printf("vtunnel: could not determine destination machine\n");
-		print_help(EXIT_FAILURE);
+		show_usage(EXIT_FAILURE);
 	}
 
 	if (verbose) {
