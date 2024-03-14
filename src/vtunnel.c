@@ -25,8 +25,6 @@ int daemonize;
 int verbose;
 /** for tracking whether we are on esx */
 int esx;
-/** for tracking whether we are on vmware */
-int vmware;
 /** for tracking whether we are using virtio */
 int virtio;
 /** for tracking whether we are on windows */
@@ -316,7 +314,7 @@ unsigned int get_dst_cid(char *name)
 			line_len = strnlen(line, LINE_BUF);
 			line[line_len - 1] = '\0';
 			if (verbose) {
-				printf("vtunnel: processing qm output: '%s'\n", line);
+				printf("vtunnel: paring qm output: '%s'\n", line);
 			}
 			if (strstr(line, name) != NULL) {
 				sscanf(line, "%u", &cid);
@@ -1484,7 +1482,6 @@ int main(int argc, char *argv[])
 	af = -1;
 	dst_cid = 1;
 	esx = 0;
-	vmware = 0;
 	virtio = 0;
 	host = 0;
 	guest = 0;
@@ -1523,7 +1520,6 @@ int main(int argc, char *argv[])
 
 	if (strncmp(uts_buf.sysname, "VMkernel", 8) == 0) {
 		esx = 1;
-		vmware = 1;
 		host = 1;
 	} else {
 		struct stat buf_stat;
@@ -1573,17 +1569,22 @@ int main(int argc, char *argv[])
 		FILE *file;
 		file = fopen("/sys/devices/virtual/dmi/id/sys_vendor", "r");
 		if (file) {
-			fscanf(file, "%s", line);
-			if ((strncmp(line, "QEMU", 4) == 0) || (strncmp(line, "VMware", 6) == 0)) {
-				printf("vtunnel: verified running on a virtual machine\n");
-				guest = 1;
+			int ret;
+			ret = fscanf(file, "%s", line);
+			if (ret) {
+				if ((strncmp(line, "QEMU", 4) == 0) || (strncmp(line, "VMware", 6) == 0)) {
+					printf("vtunnel: verified running on a virtual machine\n");
+					guest = 1;
+				}
+			} else {
+				ferror(file);
 			}
 			fclose(file);
 		}
 		/* test vsock to see if we can bind with host address */
-		int ret;
 		struct sockaddr_vm server_vm;
 		int vsock_server_fd;
+		int ret;
 	
 		vsock_server_fd = socket(af, SOCK_STREAM, 0);
 		if (vsock_server_fd < 0) {
