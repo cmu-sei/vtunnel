@@ -1576,8 +1576,6 @@ int main(int argc, char *argv[])
 					printf("vtunnel: verified running on a virtual machine\n");
 					guest = 1;
 				}
-			} else {
-				ferror(file);
 			}
 			fclose(file);
 		}
