@@ -1520,6 +1520,7 @@ int main(int argc, char *argv[])
 	if (strncmp(uts_buf.sysname, "VMkernel", 8) == 0) {
 		esx = 1;
 		vmware = 1;
+		host = 1;
 	} else {
 		struct stat buf_stat;
 		if (stat("/dev/vhost-vsock", &buf_stat) == 0) {
@@ -1554,16 +1555,16 @@ int main(int argc, char *argv[])
 	}
 #endif
 	if (my_cid == VMADDR_CID_ANY) {
-		printf("vtunnel: my_cid is VMADDR_CID_ANY\n");
+		/* we might be a host or we might be a client without virtio device */
+		printf("vtunnel: my_cid %u is VMADDR_CID_ANY\n", my_cid);
 	}
 
 	/* check for host */
-	if (esx) {
-		host = 1;
-	} else if (my_cid == 2) {
+	if (my_cid == 2) {
 		host = 1;
 	} else {
 #ifndef _WIN32
+		/* test hardware to see if virtual */
 		char line[256];
 		FILE *file;
 		file = fopen("/sys/devices/virtual/dmi/id/sys_vendor", "r");
@@ -1571,11 +1572,36 @@ int main(int argc, char *argv[])
 			fscanf(file, "%s", line);
 			if ((strncmp(line, "QEMU", 4) == 0) || (strncmp(line, "VMware", 6) == 0)) {
 				printf("vtunnel: verified running on a virtual machine\n");
-				host = 0;
 				guest = 1;
 			}
 			fclose(file);
 		}
+		/* test vsock to see if we can bind with host address */
+		int ret;
+		struct sockaddr_vm server_vm;
+		int vsock_server_fd;
+	
+		vsock_server_fd = socket(af, SOCK_STREAM, 0);
+		if (vsock_server_fd < 0) {
+			sock_error("vtunnel: socket");
+			_exit(EXIT_FAILURE);
+		}
+	
+		memset(&server_vm, 0, sizeof(server_vm));
+		server_vm.svm_cid = VMADDR_CID_HOST;
+		server_vm.svm_port = VMADDR_PORT_ANY;
+		server_vm.svm_family = af;
+		ret = bind(vsock_server_fd, (struct sockaddr *)&server_vm,
+				sizeof(struct sockaddr));
+		if (ret < 0) {
+			sock_error("vtunnel: bind");
+			printf("vtunnel: verified cannot run as host\n");
+			host = 0;
+		} else {
+			printf("vtunnel: verified can run as host\n");
+			host = 1;
+		}
+		close_socket(vsock_server_fd);
 #endif
 	}
 
