@@ -509,6 +509,10 @@ int connect_vsock(int vsock_client_fd, struct sockaddr_vm server_vm,
 	if (ret < 0) {
 		printf("vtunnel: could not connect to vsock server\n");
 		sock_error("vtunnel: connect");
+		if (errno == ENODEV) {
+			printf("vtunnel: vsock device not found\n");
+			_exit(EXIT_FAILURE);
+		}
 		return -1;
 	} else if (verbose) {
 		printf("vtunnel: connect success to vsock server\n");
@@ -1602,6 +1606,12 @@ int main(int argc, char *argv[])
 			host = 1;
 		}
 		close_socket(vsock_server_fd);
+
+		if ((my_cid == VMADDR_CID_ANY) && (guest == 1)) {
+			/* guest client without virtio device */
+			printf("vtunnel: warning: guest may not have virtio device\n");
+		}
+
 #endif
 	}
 
