@@ -154,7 +154,7 @@ debian:
 	mkdir -p vtunnel-$(VERSION)/bin/
 	mkdir -p vtunnel-$(VERSION)/lib/systemd/system/
 	cp ../DEBIAN/control  vtunnel-$(VERSION)/DEBIAN/
-	sed -i "s/0.5.0/$(VERSION)/"  vtunnel-$(VERSION)/DEBIAN/control
+	sed -i "s/VERSION/$(VERSION)/"  vtunnel-$(VERSION)/DEBIAN/control
 	cp $(OUTDIR)/vtunnel vtunnel-$(VERSION)/bin/
 	cp ../scripts/vtunnel.path vtunnel-$(VERSION)/lib/systemd/system/
 	cp ../scripts/vtunnel.service vtunnel-$(VERSION)/lib/systemd/system/
