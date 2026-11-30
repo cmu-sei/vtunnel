@@ -45,6 +45,8 @@ char auth_string[32];
 char dst_address[INET_ADDRSTRLEN];
 /** for acceptable tunnel destinations */
 char accept_string[19];
+/** seconds without traffic before a UDP tunnel session is closed */
+int udp_timeout;
 /** CIDs allowed to connect to a server (empty = any) */
 unsigned int allow_cids[16];
 /** number of entries in allow_cids */
@@ -104,6 +106,8 @@ void show_usage(int exval)
 	printf("  -f, --auth-file	read the authentication string from a file\n");
 	printf("  -A, --accept		acceptable destinations, ip/prefix (server;\n");
 	printf("			default 127.0.0.1/32, use 0.0.0.0/0 to allow any)\n");
+	printf("  -T, --udp-timeout	close idle UDP sessions after this many seconds\n");
+	printf("			(default 60)\n");
 	printf("  -C, --allow-cid	only accept tunnel requests from these CIDs\n");
 	printf("			(server; comma separated, default any)\n\n");
 
@@ -628,6 +632,145 @@ int connect_vsock(int vsock_client_fd, struct sockaddr_vm server_vm,
 }
 
 
+/*
+ * UDP tunnels.
+ *
+ * A vsock stream has no message boundaries, so each datagram travels as a
+ * 2 byte big-endian length followed by the payload. The client opens one vsock
+ * connection per local source address/port (a "session") so that replies go
+ * back to the right sender; the server relays one session to one connected
+ * UDP socket. Sessions are closed after udp_timeout seconds without traffic.
+ */
+#define UDP_MAX_PAYLOAD		65535
+#define UDP_FRAME_BUF		(2 + UDP_MAX_PAYLOAD)
+#define UDP_MAX_SESSIONS	64
+
+/**
+ *	@brief write one frame (length prefix + payload) into out
+ *	@param out - buffer of at least n + 2 bytes
+ *	@return bytes written (n + 2)
+ */
+int udp_frame_push(unsigned char *out, const unsigned char *payload, int n)
+{
+	out[0] = (unsigned char)(n >> 8);
+	out[1] = (unsigned char)(n & 0xff);
+	memcpy(out + 2, payload, n);
+	return n + 2;
+}
+
+/**
+ *	@brief remove the first complete frame from a receive buffer
+ *	@param buf - receive buffer; consumed bytes are moved out
+ *	@param len - bytes held in buf (updated)
+ *	@param out - receives the payload (at least UDP_MAX_PAYLOAD bytes)
+ *	@param outlen - payload length
+ *	@return 1 if a frame was returned, 0 if more data is needed
+ */
+int udp_frame_pop(unsigned char *buf, int *len, unsigned char *out,
+	int *outlen)
+{
+	int n;
+
+	if (*len < 2)
+		return 0;
+	n = (buf[0] << 8) | buf[1];
+	if (*len < 2 + n)
+		return 0;
+	memcpy(out, buf + 2, n);
+	*outlen = n;
+	memmove(buf, buf + 2 + n, *len - 2 - n);
+	*len -= 2 + n;
+	return 1;
+}
+
+/** @return 1 if a datagram socket error should be ignored (no listener yet) */
+static int udp_soft_error(void)
+{
+#ifdef _WIN32
+	return WSAGetLastError() == WSAECONNRESET;
+#else
+	return errno == ECONNREFUSED || errno == EINTR || errno == EAGAIN;
+#endif
+}
+
+/**
+ *	@brief server side of a UDP tunnel: vsock frames <-> connected UDP socket
+ */
+void udp_server_relay(int dst_fd, int vsock_fd)
+{
+	unsigned char *inbuf = malloc(UDP_FRAME_BUF);
+	unsigned char *payload = malloc(UDP_MAX_PAYLOAD);
+	unsigned char *frame = malloc(UDP_FRAME_BUF);
+	int inlen = 0;
+	int plen;
+	int bytes;
+	int nfds;
+	time_t last = time(NULL);
+	fd_set rfds;
+	struct timeval tv;
+
+	if (!inbuf || !payload || !frame) {
+		perror("vtunnel: malloc");
+		goto out;
+	}
+	nfds = (dst_fd > vsock_fd ? dst_fd : vsock_fd) + 1;
+
+	while (running) {
+		tv.tv_sec = 1;
+		tv.tv_usec = 0;
+		FD_ZERO(&rfds);
+		FD_SET(dst_fd, &rfds);
+		FD_SET(vsock_fd, &rfds);
+		if (select(nfds, &rfds, NULL, NULL, &tv) < 0) {
+#ifndef _WIN32
+			if (errno == EINTR)
+				continue;
+#endif
+			perror("vtunnel: select");
+			break;
+		}
+		if (time(NULL) - last >= udp_timeout) {
+			if (verbose)
+				printf("vtunnel: udp session idle, closing\n");
+			break;
+		}
+
+		if (FD_ISSET(vsock_fd, &rfds)) {
+			bytes = recv(vsock_fd, (char *)inbuf + inlen,
+				UDP_FRAME_BUF - inlen, 0);
+			if (bytes <= 0)
+				break;
+			inlen += bytes;
+			last = time(NULL);
+			while (udp_frame_pop(inbuf, &inlen, payload, &plen)) {
+				if (send(dst_fd, (char *)payload, plen, 0) < 0 &&
+						!udp_soft_error()) {
+					sock_error("vtunnel: send");
+					goto out;
+				}
+			}
+		}
+		if (FD_ISSET(dst_fd, &rfds)) {
+			bytes = recv(dst_fd, (char *)payload, UDP_MAX_PAYLOAD, 0);
+			if (bytes < 0) {
+				if (udp_soft_error())
+					continue;
+				sock_error("vtunnel: recv");
+				break;
+			}
+			last = time(NULL);
+			plen = udp_frame_push(frame, payload, bytes);
+			if (send_all(vsock_fd, (char *)frame, plen) != 0)
+				break;
+		}
+	}
+out:
+	free(inbuf);
+	free(payload);
+	free(frame);
+}
+
+
 /**
  *	@brief handle ip connections that initiate tunnels
  */
@@ -1025,10 +1168,8 @@ void *server_handler(void *arg)
 		return ((void *)0);
 	}
 
-	if (strncmp(proto, "udp", 3) == 0)
-		udp = 1;
-	else
-		udp = 0;
+	/* per request, not the global: concurrent requests must not share it */
+	int is_udp = (strcmp(proto, "udp") == 0);
 
 	printf("vtunnel: setting up tunnel to %s:%d %s\n",
 		dst_address, dst_port, proto);
@@ -1038,7 +1179,7 @@ void *server_handler(void *arg)
 	dst_server.sin_port = htons(dst_port);
 
 	/* setup ip socket */
-	if (udp)
+	if (is_udp)
 		dst_server_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	else
 		dst_server_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -1090,6 +1231,15 @@ void *server_handler(void *arg)
 
 	if (verbose) {
 		printf("vtunnel: connection success notification succeeded\n");
+	}
+
+	/* UDP keeps datagram boundaries with length-prefixed frames */
+	if (is_udp) {
+		udp_server_relay(dst_server_fd, vsock_client_fd);
+		close_socket(dst_server_fd);
+		close_socket(vsock_client_fd);
+		printf("vtunnel: finished processing tunnel, thread exiting\n");
+		return ((void *)0);
 	}
 
 	/* forward data from vsock server to destination ip socket */
@@ -1295,6 +1445,210 @@ void *run_as_server(void *arg)
 	return ((void *)0);
 }
 
+/** one local UDP sender and its vsock connection to the server */
+struct udp_session {
+	struct sockaddr_in src;
+	int fd;
+	time_t last;
+	int len;
+	unsigned char buf[UDP_FRAME_BUF];
+};
+
+static void udp_session_close(struct udp_session **table, int i)
+{
+	if (verbose)
+		printf("vtunnel: closing udp session %s:%d\n",
+			inet_ntoa(table[i]->src.sin_addr),
+			ntohs(table[i]->src.sin_port));
+	close_socket(table[i]->fd);
+	free(table[i]);
+	table[i] = NULL;
+}
+
+/**
+ *	@brief open the vsock connection for a new local UDP sender
+ *	@return the new session or NULL
+ */
+static struct udp_session *udp_session_open(const struct sockaddr_in *src)
+{
+	struct sockaddr_vm server_vm;
+	struct udp_session *sess;
+	char extra[1024];
+	int extra_len;
+	int fd;
+
+	memset(&server_vm, 0, sizeof(server_vm));
+	server_vm.svm_cid = dst_cid;
+	server_vm.svm_port = vsock_port;
+	server_vm.svm_family = af;
+
+	fd = socket(af, SOCK_STREAM, 0);
+	if (fd < 0) {
+		sock_error("vtunnel: socket");
+		return NULL;
+	}
+#ifndef _WIN32
+	/* the handshake must not stall the whole UDP loop */
+	struct timeval to = { 5, 0 };
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof(to));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof(to));
+#endif
+	if (connect_vsock(fd, server_vm, dst_address, dst_port, extra,
+			&extra_len) != 0) {
+		close_socket(fd);
+		return NULL;
+	}
+#ifndef _WIN32
+	to.tv_sec = 0;
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof(to));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof(to));
+#endif
+	sess = calloc(1, sizeof(*sess));
+	if (!sess) {
+		perror("vtunnel: calloc");
+		close_socket(fd);
+		return NULL;
+	}
+	sess->src = *src;
+	sess->fd = fd;
+	sess->last = time(NULL);
+	/* bytes that came with "ready" are the start of the frame stream */
+	if (extra_len > 0) {
+		memcpy(sess->buf, extra, extra_len);
+		sess->len = extra_len;
+	}
+	if (verbose)
+		printf("vtunnel: new udp session %s:%d\n",
+			inet_ntoa(src->sin_addr), ntohs(src->sin_port));
+	return sess;
+}
+
+/**
+ *	@brief client side of UDP tunnels: local datagrams <-> one vsock
+ *	connection per local sender
+ */
+static void run_udp_client(int local_fd)
+{
+	struct udp_session *table[UDP_MAX_SESSIONS];
+	unsigned char *payload = malloc(UDP_MAX_PAYLOAD);
+	unsigned char *frame = malloc(UDP_FRAME_BUF);
+	struct sockaddr_in src;
+	socklen_t srclen;
+	fd_set rfds;
+	struct timeval tv;
+	int nfds;
+	int bytes;
+	int plen;
+	int i;
+	time_t now;
+
+	memset(table, 0, sizeof(table));
+	if (!payload || !frame) {
+		perror("vtunnel: malloc");
+		goto out;
+	}
+
+	while (running) {
+		nfds = local_fd;
+		FD_ZERO(&rfds);
+		FD_SET(local_fd, &rfds);
+		for (i = 0; i < UDP_MAX_SESSIONS; i++) {
+			if (!table[i])
+				continue;
+			FD_SET(table[i]->fd, &rfds);
+			if (table[i]->fd > nfds)
+				nfds = table[i]->fd;
+		}
+		tv.tv_sec = 1;
+		tv.tv_usec = 0;
+		if (select(nfds + 1, &rfds, NULL, NULL, &tv) < 0) {
+#ifndef _WIN32
+			if (errno == EINTR)
+				continue;
+#endif
+			perror("vtunnel: select");
+			break;
+		}
+		now = time(NULL);
+
+		/* datagram from a local sender */
+		if (FD_ISSET(local_fd, &rfds)) {
+			srclen = sizeof(src);
+			bytes = recvfrom(local_fd, (char *)payload,
+				UDP_MAX_PAYLOAD, 0, (struct sockaddr *)&src,
+				&srclen);
+			if (bytes >= 0) {
+				int idx = -1;
+				int oldest = 0;
+
+				for (i = 0; i < UDP_MAX_SESSIONS; i++) {
+					if (!table[i])
+						continue;
+					if (table[i]->src.sin_addr.s_addr ==
+						src.sin_addr.s_addr &&
+						table[i]->src.sin_port ==
+						src.sin_port) {
+						idx = i;
+						break;
+					}
+				}
+				if (idx < 0) {
+					/* free slot, else evict the least recently used */
+					for (i = 0; i < UDP_MAX_SESSIONS; i++) {
+						if (!table[i]) {
+							idx = i;
+							break;
+						}
+						if (table[i]->last < table[oldest]->last)
+							oldest = i;
+					}
+					if (idx < 0) {
+						udp_session_close(table, oldest);
+						idx = oldest;
+					}
+					table[idx] = udp_session_open(&src);
+				}
+				if (table[idx]) {
+					plen = udp_frame_push(frame, payload, bytes);
+					table[idx]->last = now;
+					if (send_all(table[idx]->fd, (char *)frame, plen) != 0)
+						udp_session_close(table, idx);
+				}
+			}
+		}
+
+		/* frames coming back from the server */
+		for (i = 0; i < UDP_MAX_SESSIONS; i++) {
+			if (!table[i] || !FD_ISSET(table[i]->fd, &rfds))
+				continue;
+			bytes = recv(table[i]->fd, (char *)table[i]->buf + table[i]->len,
+				UDP_FRAME_BUF - table[i]->len, 0);
+			if (bytes <= 0) {
+				udp_session_close(table, i);
+				continue;
+			}
+			table[i]->len += bytes;
+			table[i]->last = now;
+			while (udp_frame_pop(table[i]->buf, &table[i]->len,
+					payload, &plen))
+				sendto(local_fd, (char *)payload, plen, 0,
+					(struct sockaddr *)&table[i]->src,
+					sizeof(table[i]->src));
+		}
+
+		/* expire idle sessions */
+		for (i = 0; i < UDP_MAX_SESSIONS; i++)
+			if (table[i] && now - table[i]->last >= udp_timeout)
+				udp_session_close(table, i);
+	}
+out:
+	for (i = 0; i < UDP_MAX_SESSIONS; i++)
+		if (table[i])
+			udp_session_close(table, i);
+	free(payload);
+	free(frame);
+}
+
 /*
  *	this function is the thread ran by the windows service control manager
  *	and also as a normal function if not running as a windows server.
@@ -1361,8 +1715,8 @@ void *run_as_client(void *arg) {
 		}
 	}
 
-	printf("vtunnel: pid %d listening on tcp %s:%d\n",
-		getpid(), local_address, bound_local_port);
+	printf("vtunnel: pid %d listening on %s %s:%d\n",
+		getpid(), udp ? "udp" : "tcp", local_address, bound_local_port);
 
 	fflush(stdout);
 
@@ -1480,10 +1834,10 @@ void *run_as_client(void *arg) {
 			}
 		}
 	} else {
-		printf("vtunnel: udp tunnels not yet implemented\n");
+		run_udp_client(local_server_fd);
 	}
 	if (verbose)
-		printf("vtunnel: tcp accept loop closed\n");
+		printf("vtunnel: accept loop closed\n");
 
 	close_socket(vsock_dev_fd);
 
@@ -1677,6 +2031,7 @@ int main(int argc, char *argv[])
 		{"accept",	required_argument, 0, 'A'},
 		{"auth-file",	required_argument, 0, 'f'},
 		{"allow-cid",	required_argument, 0, 'C'},
+		{"udp-timeout",	required_argument, 0, 'T'},
 		{0, 0, 0, 0}
 	};
 
@@ -1691,6 +2046,7 @@ int main(int argc, char *argv[])
 	opt_A = 0;
 	opt_C = 0;
 	auth_file[0] = '\0';
+	udp_timeout = 60;
 	auth = 0;
 	running = 1;
 	long_index = 0;
@@ -1834,7 +2190,7 @@ int main(int argc, char *argv[])
 	}
 
 	struct in_addr ip;
-	while ((opt = getopt_long(argc, argv, "hVvstubl:p:n:c:r:d:a:A:f:C:",
+	while ((opt = getopt_long(argc, argv, "hVvstubl:p:n:c:r:d:a:A:f:C:T:",
 			long_options, &long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -1842,6 +2198,7 @@ int main(int argc, char *argv[])
 			break;
 		case 'V':
 			printf("vtunnel: version %s\n", VERSION_STR);
+			fflush(stdout);	/* _exit() does not flush */
 			_exit(EXIT_SUCCESS);
 			break;
 		case 'v':
@@ -1915,6 +2272,16 @@ int main(int argc, char *argv[])
 			strncpy(auth_file, optarg, sizeof(auth_file));
 			auth_file[sizeof(auth_file) - 1] = '\0';
 			break;
+		case 'T': {
+			char *tend;
+			long t = strtol(optarg, &tend, 10);
+			if (*optarg == '\0' || *tend != '\0' || t < 1 || t > 86400) {
+				printf("vtunnel: invalid udp timeout (1-86400 seconds)\n");
+				show_usage(EXIT_FAILURE);
+			}
+			udp_timeout = (int)t;
+			break;
+		}
 		case 'C':
 			opt_C = 1;
 			if (parse_cid_list(optarg) < 0) {
