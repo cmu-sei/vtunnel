@@ -494,12 +494,40 @@ void process_tunnel(int inet_sock, int vsock_sock)
 }
 #endif
 
+/**
+ *	@brief send the whole buffer, retrying on short writes
+ *	@return 0 on success, -1 on error
+ */
+static int send_all(int fd, const char *buf, int len)
+{
+	int sent = 0;
+	int n;
+
+	while (sent < len) {
+		n = send(fd, buf + sent, len - sent, 0);
+		if (n <= 0)
+			return -1;
+		sent += n;
+	}
+	return 0;
+}
+
+/**
+ *	@brief connect to the vsock server and request a tunnel
+ *	@param extra - receives payload bytes that arrived in the same read as
+ *		the server's "ready" (server-speaks-first protocols); the
+ *		caller must forward them to the local client
+ *	@param extra_len - number of bytes stored in extra
+ */
 int connect_vsock(int vsock_client_fd, struct sockaddr_vm server_vm,
-	char *dst_address, int dst_port)
+	char *dst_address, int dst_port, char *extra, int *extra_len)
 {
 	char buf[1024];
 	int bytes;
+	int total;
 	int ret;
+
+	*extra_len = 0;
 
 	/* connect to vsock server (remote machine) on vsock client fd */
 	ret = connect(vsock_client_fd, (struct sockaddr *)&server_vm,
@@ -538,31 +566,44 @@ int connect_vsock(int vsock_client_fd, struct sockaddr_vm server_vm,
 
 	memset(buf, 0, 1024);
 
-	/* this blocks until the server replies back */
-	bytes = recv(vsock_client_fd, buf, 1024, 0);
-	if (bytes < 0) {
-		sock_error("vtunnel: recv");
+	/* this blocks until the server replies back. The reply is "ready" or
+	 * a 4/5 byte error word, but a server that speaks first can have its
+	 * first payload bytes coalesced into the same read, so read until at
+	 * least 5 bytes (or EOF) and keep anything after "ready" as payload. */
+	total = 0;
+	while (total < 5) {
+		bytes = recv(vsock_client_fd, buf + total, 1024 - total, 0);
+		if (bytes < 0) {
+			sock_error("vtunnel: recv");
+			return -1;
+		} else if (bytes == 0) {
+			break;
+		}
+		total += bytes;
+	}
+
+	if (total >= 5 && strncmp(buf, "ready", 5) == 0) {
+		if (total > 5) {
+			memcpy(extra, buf + 5, total - 5);
+			*extra_len = total - 5;
+		}
+	} else if (total >= 4 && strncmp(buf, "addr", 4) == 0) {
+		printf("vtunnel: remote addr failed\n");
 		return -1;
-	} else if (bytes == 5)  {
-		if (strncmp(buf, "ready", 5) != 0) {
-			printf("vtunnel: remote connect failed\n");
-			return -1;
-		}
-	} else if (bytes == 4) {
-		if (strncmp(buf, "addr", 4) == 0) {
-			printf("vtunnel: remote addr failed\n");
-			return -1;
-		} else if (strncmp(buf, "auth", 4) == 0) {
-			printf("vtunnel: remote auth failed\n");
-			return -1;
-		} else if (strncmp(buf, "fail", 4) == 0) {
-			printf("vtunnel: remote destination line failed to parse\n");
-			return -1;
-		}
+	} else if (total >= 4 && strncmp(buf, "auth", 4) == 0) {
+		printf("vtunnel: remote auth failed\n");
+		return -1;
+	} else if (total >= 4 && strncmp(buf, "fail", 4) == 0) {
+		printf("vtunnel: remote destination line failed to parse\n");
+		return -1;
+	} else if (total >= 5 && strncmp(buf, "error", 5) == 0) {
+		printf("vtunnel: remote connect failed\n");
+		return -1;
 	} else {
-		printf("vtunnel: invalid notification size %d\n", bytes);
+		printf("vtunnel: invalid notification size %d\n", total);
 		return -1;
 	}
+	bytes = total;
 
 	if (verbose)
 		printf("vtunnel: read %d byte notification '%s'\n", bytes, buf);
@@ -609,12 +650,27 @@ void *client_handler(void *arg)
 		return ((void *)0);
 	}
 
+	char extra[1024];
+	int extra_len;
+
 	if (connect_vsock(vsock_client_fd, server_vm,
-		dst_address, dst_port) != 0) {
+		dst_address, dst_port, extra, &extra_len) != 0) {
 		close_socket(local_client_fd);
 		close_socket(vsock_client_fd);
 		printf("vtunnel: could not setup tunnel\n");
 		return ((void *)0);
+	}
+
+	/* payload that arrived together with "ready" belongs to the client */
+	if (extra_len > 0) {
+		if (verbose)
+			printf("vtunnel: forwarding %d early bytes\n", extra_len);
+		if (send_all(local_client_fd, extra, extra_len) != 0) {
+			sock_error("vtunnel: send");
+			close_socket(local_client_fd);
+			close_socket(vsock_client_fd);
+			return ((void *)0);
+		}
 	}
 
 	/* foward from ip client to vsock server */
