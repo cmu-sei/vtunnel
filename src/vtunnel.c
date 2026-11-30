@@ -138,84 +138,70 @@ unsigned int parse_vmx(char *vmx, char *name)
 	FILE *fp;
 	unsigned int cid;
 	int value;
-	char cid_string[16];
 	char line[LINE_BUF];
-	int line_len;
-	char *path;
 	int found;
-	char *filename;
 	char tempname[256];
-	char *space;
-	char *beg;
-	char *end;
-	char vmx_file[1024];
+	char vmx_file[LINE_BUF];
+	char path_copy[LINE_BUF];
+	const char *space;
+	size_t name_len;
+	size_t i;
+	size_t out;
 
 	cid = 1;
-	value = 0;
-	line_len = 0;
-	memset(line, 0, LINE_BUF);
-	memset(cid_string, 0, 16);
-	memset(vmx_file, 0, 1024 );
 	found = 0;
-
-	filename = malloc(strnlen(vmx, 1024));
-	if (filename == NULL) {
-		perror("vtunnel: malloc");
-		_exit(EXIT_FAILURE);
-	}
-	strncpy(filename, vmx, strnlen(vmx, 1024));
+	memset(line, 0, sizeof(line));
 
 	if (verbose)
 		printf("vtunnel: checking vmx %s\n", vmx);
 
-	/* test if this vm name is a dup with number like (1) */
+	/* a dup has a number like "name (1)": test the file name without it */
+	memset(tempname, 0, sizeof(tempname));
 	space = strchr(name, ' ');
-	if (space) {
-		strncpy(tempname, name, space - name);
-	} else {
-		strncpy(tempname, name, strnlen(name, 256));
-	}
+	name_len = space ? (size_t)(space - name) : strlen(name);
+	if (name_len >= sizeof(tempname))
+		name_len = sizeof(tempname) - 1;
+	memcpy(tempname, name, name_len);
 
 	/* we only checks for dups on esx, not windows */
 #ifndef _WIN32
-	path = strtok(filename, "/");
-	while (path) {
-		/* use temp name without dup number to test vmx filename */
-		if (strncmp(path, tempname, strnlen(tempname, 256)) == 0) {
-			found = 1;
-			break;
-		} else if (verbose) {
-			printf("%s %s\n", path, tempname);
+	{
+		char *path;
+
+		snprintf(path_copy, sizeof(path_copy), "%s", vmx);
+		path = strtok(path_copy, "/");
+		while (path) {
+			/* use temp name without dup number to test vmx filename */
+			if (strncmp(path, tempname, strlen(tempname)) == 0) {
+				found = 1;
+				break;
+			} else if (verbose) {
+				printf("%s %s\n", path, tempname);
+			}
+			path = strtok(NULL, "/");
 		}
-		path = strtok(NULL, "/");
 	}
 
 	/* this may not be the correct for dups yet... */
 	if (!found)
 		return cid;
+#else
+	(void)path_copy;
 #endif
 
 	/* reset found for proper display name check in file */
 	found = 0;
 
 	/* remove quotes from vmx file name (windows issue) */
-	int vmx_size;
-	int pos;
-	int newpos;
-
-	vmx_size = strnlen(vmx, 1024);
-	newpos = 0;
-
-	for (pos = 0; pos < vmx_size; pos++) {
-		if (vmx[pos] == '\"') {
+	out = 0;
+	for (i = 0; vmx[i] != '\0' && out < sizeof(vmx_file) - 1; i++) {
+		if (vmx[i] == '"')
 			continue;
-		}
-		vmx_file[newpos] = vmx[pos];
-		newpos++;
+		vmx_file[out++] = vmx[i];
 	}
+	vmx_file[out] = '\0';
 
 	fp = fopen(vmx_file, "r");
-
 	if (!fp) {
 		perror("vtunnel: fopen");
 		printf("vtunnel: could not open %s\n", vmx_file);
@@ -224,21 +210,25 @@ unsigned int parse_vmx(char *vmx, char *name)
 		printf("vtunnel: parsing %s\n", vmx);
 	}
 
-	while (fgets(line, LINE_BUF, fp)) {
-		if (strncmp(line, "displayName = ", 14) == 0 ) {
-			beg = strchr(line, '"') + 1;
-			end = strrchr(line, '"');
-			line_len = strnlen(line, LINE_BUF);
-			if (strncmp(beg, name, end - beg) == 0) {
+	while (fgets(line, sizeof(line), fp)) {
+		if (strncmp(line, "displayName = ", 14) == 0) {
+			const char *beg = strchr(line, '"');
+			const char *end = strrchr(line, '"');
+
+			/* the name must be exactly the one asked for */
+			if (beg && end && end > beg + 1 &&
+					(size_t)(end - beg - 1) == strlen(name) &&
+					strncmp(beg + 1, name, strlen(name)) == 0) {
 				found = 1;
 			} else {
 				cid = 1;
+				found = 0;
 				break;
 			}
 		} else if (strncmp(line, "vmci0.id = ", 11) == 0) {
-			line_len = strnlen(line, LINE_BUF);
-			strncpy(cid_string, line + 12, line_len - 14);
-			if (sscanf(cid_string, "%d", &value) == 1) {
+			const char *quote = strchr(line, '"');
+
+			if (quote && sscanf(quote + 1, "%d", &value) == 1 && value > 0) {
 				cid = (unsigned int)value;
 			} else {
 				printf("vtunnel: unknown error parsing cid\n");
@@ -248,16 +238,12 @@ unsigned int parse_vmx(char *vmx, char *name)
 				break;
 		}
 	}
-	/* this may not be the correct for dups yet... */
-	if (!found)
-		return cid;
+	if (fclose(fp) == EOF)
+		perror("vtunnel: fclose");
 
-	/* check if fp is still valid before close? */
-	if (!fp)
-		printf("vtunnel: something happened to fp\n");
-	else
-		if (fclose(fp) == EOF)
-			perror("vtunnel: fclose");
+	/* without a matching display name the cid belongs to some other vm */
+	if (!found)
+		return 1;
 	return cid;
 }
 
@@ -400,9 +386,12 @@ unsigned int get_dst_cid(char *name)
 		/* process if cid not yet found and this is config file line */
 		if (esx && (cid == 1) &&
 				(strncmp(line, "   Config File:", 15) == 0)) {
+			/* "   Config File: /vmfs/.../name.vmx" */
+			line[strcspn(line, "\r\n")] = '\0';
 			line_len = strnlen(line, LINE_BUF);
 			memset(vmx, 0, LINE_BUF);
-			strncpy(vmx, line + 16, line_len - 17);
+			if (line_len > 16)
+				snprintf(vmx, LINE_BUF, "%s", line + 16);
 			cid = parse_vmx(vmx, name);
 			if (cid != 1)
 				break;
