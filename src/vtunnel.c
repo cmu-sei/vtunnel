@@ -45,6 +45,10 @@ char auth_string[32];
 char dst_address[INET_ADDRSTRLEN];
 /** for acceptable tunnel destinations */
 char accept_string[19];
+/** CIDs allowed to connect to a server (empty = any) */
+unsigned int allow_cids[16];
+/** number of entries in allow_cids */
+int n_allow_cids;
 /** for tunnel destination port */
 int dst_port;
 /** for destination machine CID */
@@ -73,10 +77,14 @@ void show_usage(int exval)
 {
 	printf("vtunnel - vsock tunnel\n\n");
 
-	printf("Usage:  vtunnel [--server] [--auth <string>] [--verbose]\n");
+	printf("Usage:  vtunnel --server (--auth <string>|--auth-file <path>) [--accept <ip/prefix>]\n");
+	printf("\t\t[--allow-cid <cid,...>] [--verbose]\n");
 	printf("\tvtunnel [--name <vm_name>|--cid <#>] [--tcp|--udp] [--local-ip <ip>]\n");
 	printf("\t\t<--local-port <port>|--dst-port <port>> [--dst-ip <ip>]\n");
-	printf("\t\t[--auth <string>] [--background]\n\n");
+	printf("\t\t(--auth <string>|--auth-file <path>) [--background]\n\n");
+	printf("An authentication string is required in both modes (there is no default).\n");
+	printf("Prefer --auth-file: --auth is visible in the process list.\n");
+	printf("A server only relays to 127.0.0.1 unless --accept allows more.\n\n");
 
 	printf("Options:\n");
 	printf("  -h, --help		print this help and exit\n");
@@ -92,8 +100,12 @@ void show_usage(int exval)
 	printf("  -c, --cid		cid of destination machine\n");
 	printf("  -r, --dst-ip		tunnel destination address\n");
 	printf("  -d, --dst-port	tunnel destination port\n");
-	printf("  -a, --auth		authentication string\n");
-	printf("  -A, --accept		acceptable destination\n\n");
+	printf("  -a, --auth		authentication string (max 31 chars)\n");
+	printf("  -f, --auth-file	read the authentication string from a file\n");
+	printf("  -A, --accept		acceptable destinations, ip/prefix (server;\n");
+	printf("			default 127.0.0.1/32, use 0.0.0.0/0 to allow any)\n");
+	printf("  -C, --allow-cid	only accept tunnel requests from these CIDs\n");
+	printf("			(server; comma separated, default any)\n\n");
 
 
 	printf("Copyright 2018-2024 Carnegie Mellon University. All Rights Reserved.\n\n");
@@ -101,6 +113,9 @@ void show_usage(int exval)
 	printf("Released under a BSD (SEI)-style license, please see LICENSE.txt or contact permission@sei.cmu.edu for full terms.\n\n");
 	printf("Report bugs to <arwelle@cert.org>\n\n");
 
+	/* _exit() does not flush stdio; without this nothing printed above is
+	 * seen when stdout is a pipe or the journal */
+	fflush(stdout);
 	_exit(exval);
 }
 
@@ -755,13 +770,19 @@ int check_address(char *address_string)
 	printf("%d\n", winip.sin_addr.s_addr);
 	netip = winip.sin_addr.s_addr;
 #endif
-	prefix = atoi(cidr);
-	if ((prefix < 0) || (prefix > 32)) {
+	char *end;
+	long value = strtol(cidr, &end, 10);
+	if ((*cidr == '\0') || (*end != '\0') || (value < 0) || (value > 32)) {
 		printf("vtunnel: invalid prefix given\n");
 		return -1;
 	}
+	prefix = (int)value;
 
-	netmask = htonl(~((1 << (32 - prefix)) - 1));
+	/* shifting a 32 bit value by 32 is undefined, so /0 is special */
+	if (prefix == 0)
+		netmask = 0;
+	else
+		netmask = htonl(0xFFFFFFFFu << (32 - prefix));
 
 	return 0;
 }
@@ -793,6 +814,57 @@ int compare_address(char *address)
 		return 0;
 	else
 		return -1;
+}
+
+/**
+ *	@brief compare two fixed-size buffers without an early exit
+ *	@return 1 if equal, 0 otherwise
+ */
+int ct_equal(const char *a, const char *b, size_t len)
+{
+	unsigned char diff = 0;
+	size_t i;
+
+	for (i = 0; i < len; i++)
+		diff |= (unsigned char)a[i] ^ (unsigned char)b[i];
+	return diff == 0;
+}
+
+/**
+ *	@brief parse "cid[,cid...]" into allow_cids
+ *	@return 0 on success, -1 on a bad or too long list
+ */
+int parse_cid_list(char *list)
+{
+	char *save = NULL;
+	char *tok;
+	char *end;
+	unsigned long value;
+
+	n_allow_cids = 0;
+	for (tok = strtok_r(list, ",", &save); tok;
+			tok = strtok_r(NULL, ",", &save)) {
+		if (n_allow_cids >= (int)(sizeof(allow_cids) / sizeof(allow_cids[0])))
+			return -1;
+		value = strtoul(tok, &end, 10);
+		if (*tok == '\0' || *end != '\0' || value > 0xFFFFFFFEul)
+			return -1;
+		allow_cids[n_allow_cids++] = (unsigned int)value;
+	}
+	return n_allow_cids > 0 ? 0 : -1;
+}
+
+/** @return 1 if a request from this CID may be served */
+int cid_allowed(unsigned int cid)
+{
+	int i;
+
+	if (n_allow_cids == 0)
+		return 1;
+	for (i = 0; i < n_allow_cids; i++)
+		if (allow_cids[i] == cid)
+			return 1;
+	return 0;
 }
 
 /**
@@ -912,15 +984,13 @@ void *server_handler(void *arg)
 		return ((void *)0);
 	}
 
-	/* TODO: validate the desination IP is acceptable
-	 * per config file or come command line arg
-	 */
-	if (compare_address(dst_address) != 0) {
-		printf("vtunnel: destination address invalid or not allowed %s\n",
-			dst_address);
+	/* authenticate before revealing anything about the destination policy */
+	if (!ct_equal(auth_string, auth, sizeof(auth))) {
+		/* never log what the peer sent: it may be a real secret */
+		printf("vtunnel: invalid authentication from peer\n");
 
 		memset(buf, 0, 1024);
-		snprintf(buf, 1024, "addr");
+		snprintf(buf, 1024, "auth");
 		bytes = send(vsock_client_fd, buf, strnlen(buf, 1024), 0);
 
 		if (bytes != 4) {
@@ -934,11 +1004,14 @@ void *server_handler(void *arg)
 		return ((void *)0);
 	}
 
-	if (strncmp(auth_string, auth, 32) != 0) {
-		printf("vtunnel: invalid auth string %s\n", auth);
+
+	/* destination must be inside the allowed range (default 127.0.0.1/32) */
+	if (compare_address(dst_address) != 0) {
+		printf("vtunnel: destination address invalid or not allowed %s\n",
+			dst_address);
 
 		memset(buf, 0, 1024);
-		snprintf(buf, 1024, "auth");
+		snprintf(buf, 1024, "addr");
 		bytes = send(vsock_client_fd, buf, strnlen(buf, 1024), 0);
 
 		if (bytes != 4) {
@@ -1181,6 +1254,13 @@ void *run_as_server(void *arg)
 			continue;
 		} else if (verbose) {
 			printf("vtunnel: vsock connection accepted\n");
+		}
+
+		if (!cid_allowed(client_vm.svm_cid)) {
+			printf("vtunnel: rejecting connection from cid %u (not in --allow-cid)\n",
+				client_vm.svm_cid);
+			close_socket(vsock_client_fd);
+			continue;
 		}
 
 		/* pass client socket off to handler */
@@ -1567,6 +1647,8 @@ int main(int argc, char *argv[])
 	int opt_r;
 	int opt_d;
 	int opt_A;
+	int opt_C;
+	char auth_file[256];
 
 #ifdef _WIN32
 	SERVICE_TABLE_ENTRY ServiceTable[] =  {
@@ -1593,6 +1675,8 @@ int main(int argc, char *argv[])
 		{"dst-port",	required_argument, 0, 'd'},
 		{"auth",	required_argument, 0, 'a'},
 		{"accept",	required_argument, 0, 'A'},
+		{"auth-file",	required_argument, 0, 'f'},
+		{"allow-cid",	required_argument, 0, 'C'},
 		{0, 0, 0, 0}
 	};
 
@@ -1605,6 +1689,8 @@ int main(int argc, char *argv[])
 	opt_r = 0;
 	opt_d = 0;
 	opt_A = 0;
+	opt_C = 0;
+	auth_file[0] = '\0';
 	auth = 0;
 	running = 1;
 	long_index = 0;
@@ -1748,7 +1834,7 @@ int main(int argc, char *argv[])
 	}
 
 	struct in_addr ip;
-	while ((opt = getopt_long(argc, argv, "hVvstubl:p:n:c:r:d:a:A:",
+	while ((opt = getopt_long(argc, argv, "hVvstubl:p:n:c:r:d:a:A:f:C:",
 			long_options, &long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -1825,19 +1911,65 @@ int main(int argc, char *argv[])
 				show_usage(EXIT_FAILURE);
 			}
 			break;
+		case 'f':
+			strncpy(auth_file, optarg, sizeof(auth_file));
+			auth_file[sizeof(auth_file) - 1] = '\0';
+			break;
+		case 'C':
+			opt_C = 1;
+			if (parse_cid_list(optarg) < 0) {
+				printf("vtunnel: invalid cid list\n");
+				show_usage(EXIT_FAILURE);
+			}
+			break;
 		}
 	}
 
 	if (optind < argc)
 		show_usage(EXIT_FAILURE);
 
-	/* set auth to default value if not set by user */
-	if (!auth) {
-		strncpy(auth_string, "VTUNNEL", 32);
+	/* there is no default secret: a well known default is no protection */
+	if (auth_file[0] != '\0') {
+		if (auth) {
+			fprintf(stderr, "vtunnel: use only one of --auth and --auth-file\n");
+			show_usage(EXIT_FAILURE);
+		}
+		FILE *af = fopen(auth_file, "r");
+		if (!af) {
+			perror("vtunnel: auth file");
+			_exit(EXIT_FAILURE);
+		}
+		char line[LINE_BUF];
+		if (!fgets(line, sizeof(line), af)) {
+			fprintf(stderr, "vtunnel: auth file is empty\n");
+			fclose(af);
+			_exit(EXIT_FAILURE);
+		}
+		fclose(af);
+		line[strcspn(line, "\r\n")] = '\0';
+		if (strlen(line) >= sizeof(auth_string)) {
+			fprintf(stderr, "vtunnel: authentication string too long (max %d)\n",
+				(int)sizeof(auth_string) - 1);
+			_exit(EXIT_FAILURE);
+		}
+		strcpy(auth_string, line);
+		memset(line, 0, sizeof(line));
+		auth = 1;
+	} else if (auth && strlen(auth_string) >= sizeof(auth_string) - 1) {
+		/* -a is cut at 31 characters while parsing: refuse silently
+		 * truncated secrets */
+		fprintf(stderr, "vtunnel: authentication string too long (max %d)\n",
+			(int)sizeof(auth_string) - 1);
+		_exit(EXIT_FAILURE);
+	}
+	if (!auth || auth_string[0] == '\0') {
+		fprintf(stderr, "vtunnel: an authentication string is required (--auth or --auth-file)\n");
+		show_usage(EXIT_FAILURE);
 	}
 
 	if (verbose)
-		printf("vtunnel: using auth string %s\n", auth_string);
+		printf("vtunnel: authentication string set (%d characters)\n",
+			(int)strlen(auth_string));
 
 	/*Handle kill signals*/
 #ifndef _WIN32
@@ -1858,6 +1990,20 @@ int main(int argc, char *argv[])
 			printf("vtunnel: invalid option set for server mode\n");
 			show_usage(EXIT_FAILURE);
 		}
+
+		/* default policy: only relay to the local machine */
+		if (!opt_A) {
+			strncpy(accept_string, "127.0.0.1/32", sizeof(accept_string));
+			accept_string[sizeof(accept_string) - 1] = '\0';
+			if (check_address(accept_string) < 0)
+				_exit(EXIT_FAILURE);
+			printf("vtunnel: allowed destinations 127.0.0.1/32 (default)\n");
+		} else {
+			printf("vtunnel: allowed destinations from --accept\n");
+		}
+		if (n_allow_cids > 0)
+			printf("vtunnel: accepting requests from %d listed cid(s) only\n",
+				n_allow_cids);
 
 		if (daemonize && verbose && !windows) {
 			printf("vtunnel: does not daemonize when verbose\n"),
@@ -1883,7 +2029,7 @@ int main(int argc, char *argv[])
 		_exit(EXIT_SUCCESS);
 	} else {
 		/* validate options */
-		if (opt_A) {
+		if (opt_A || opt_C) {
 			printf("vtunnel: invalid option set for client mode\n");
 			show_usage(EXIT_FAILURE);
 		}
