@@ -90,3 +90,35 @@ jobs:
           sum=$(sudo cksum /etc/vtunnel/auth)
           sudo dpkg -i dist/x86_64-Linux/vtunnel-*.deb
           test "$(sudo cksum /etc/vtunnel/auth)" = "$sum"
+
+  rpm-package:
+    name: RPM package (Rocky Linux 9)
+    runs-on: ubuntu-latest
+    container: rockylinux:9
+    steps:
+      - name: Install the build tools
+        run: dnf install -y -q rpm-build gcc make glibc-devel procps-ng
+
+      - uses: actions/checkout@v4
+
+      - name: Build the package
+        run: make -C src rpm-x86_64-Linux
+
+      - name: The package carries the helper and a post-install step
+        run: |
+          rpm=$(ls dist/x86_64-Linux/vtunnel-*.rpm)
+          rpm -qpl "$rpm" | grep -qx '/bin/vtunnel-create-secret'
+          rpm -qp --scripts "$rpm" | grep -q 'vtunnel-create-secret'
+
+      # The service refuses to start without a secret, so installing must create one,
+      # keep it when the package is installed again, and leave it when removed.
+      - name: Install, reinstall and remove
+        run: |
+          rpm -ivh dist/x86_64-Linux/vtunnel-*.rpm
+          test "$(stat -c %a /etc/vtunnel/auth)" = 600
+          sum=$(cksum < /etc/vtunnel/auth)
+          rpm -Uvh --force dist/x86_64-Linux/vtunnel-*.rpm
+          test "$(cksum < /etc/vtunnel/auth)" = "$sum"
+          rpm -e vtunnel
+          test ! -e /bin/vtunnel
+          test -s /etc/vtunnel/auth
