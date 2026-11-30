@@ -64,6 +64,16 @@ int main(void)
 	expect("non-ip destination refused", compare_address("localhost") != 0);
 	expect("empty destination refused", compare_address("") != 0);
 
+	/* the file that holds the secret */
+	expect("auth file 0600 accepted", auth_file_mode_ok(S_IFREG | 0600) == 1);
+	expect("auth file 0400 accepted", auth_file_mode_ok(S_IFREG | 0400) == 1);
+	expect("auth file 0640 (group read) refused", auth_file_mode_ok(S_IFREG | 0640) == 0);
+	expect("auth file 0604 (other read) refused", auth_file_mode_ok(S_IFREG | 0604) == 0);
+	expect("auth file 0644 refused", auth_file_mode_ok(S_IFREG | 0644) == 0);
+	expect("auth file 0660 refused", auth_file_mode_ok(S_IFREG | 0660) == 0);
+	expect("directory refused", auth_file_mode_ok(S_IFDIR | 0700) == 0);
+	expect("device node refused", auth_file_mode_ok(S_IFCHR | 0600) == 0);
+
 	/* constant time compare */
 	expect("ct_equal same", ct_equal("secret\0\0\0", "secret\0\0\0", 9) == 1);
 	expect("ct_equal differs in last byte", ct_equal("secreT\0\0\0", "secret\0\0\0", 9) == 0);

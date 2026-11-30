@@ -3,7 +3,7 @@
 # under AddressSanitizer + UBSan.   Usage:  make -C tests
 CC      ?= cc
 CFLAGS  ?= -g -O1 -Wall -fsanitize=address,undefined -DVERSION_STR='"test"'
-TESTS    = test_request test_policy test_udp_frame test_udp_relay
+TESTS    = test_request test_policy test_udp_frame test_udp_relay test_tcp_relay
 BUILD    = build
 
 .PHONY: test clean

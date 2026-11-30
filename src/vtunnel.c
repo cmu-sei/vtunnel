@@ -374,6 +374,24 @@ int close_socket(int fd)
 	return ret;
 }
 
+/**
+ *	@brief send the whole buffer, retrying on short writes
+ *	@return 0 on success, -1 on error
+ */
+static int send_all(int fd, const char *buf, int len)
+{
+	int sent = 0;
+	int n;
+
+	while (sent < len) {
+		n = send(fd, buf + sent, len - sent, 0);
+		if (n <= 0)
+			return -1;
+		sent += n;
+	}
+	return 0;
+}
+
 #ifdef _WIN32
 /**
  *	@brief process tunnels data
@@ -421,90 +439,108 @@ void *process_tunnel_win(void *args)
 }
 #else
 /**
- *      @brief process tunnels data
- *      relays data between two sockets
+ *	@brief relay data between two stream sockets until both are done
+ *
+ *	Each direction has its own buffer and only reads more once its buffer
+ *	has been written out, so a slow reader on one side cannot stall the
+ *	other direction. EOF on one side is passed on with shutdown(SHUT_WR)
+ *	after the buffered data, and the opposite direction keeps flowing, so
+ *	request/response protocols that half-close (HTTP/1.0, nc -N) still get
+ *	their reply. Writes use MSG_DONTWAIT and handle short writes; select()
+ *	errors other than EINTR end the tunnel.
  */
 void process_tunnel(int inet_sock, int vsock_sock)
 {
+	/* direction d copies fds[d] -> fds[1 - d] */
+	struct {
+		char buf[8192];
+		int off;	/* first unsent byte */
+		int len;	/* unsent bytes in buf */
+		int eof;	/* source reached EOF */
+		int shut;	/* destination write side shut down */
+	} dir[2];
+	int fds[2];
 	fd_set rfds;
+	fd_set wfds;
 	struct timeval tv;
 	int nfds;
 	int retval;
 	int bytes;
-	char buf[8192];
+	int d;
 
-	if (inet_sock > vsock_sock)
-		nfds = inet_sock + 1;
-	else
-		nfds = vsock_sock + 1;
+	memset(dir, 0, sizeof(dir));
+	fds[0] = inet_sock;
+	fds[1] = vsock_sock;
+	nfds = (inet_sock > vsock_sock ? inet_sock : vsock_sock) + 1;
 
-	/* while read from vsock, write to ip socket */
-	while (running) {
+	while (running && !(dir[0].shut && dir[1].shut)) {
 		tv.tv_sec = 10;
 		tv.tv_usec = 0;
 
 		FD_ZERO(&rfds);
-		FD_SET(inet_sock, &rfds);
-		FD_SET(vsock_sock, &rfds);
+		FD_ZERO(&wfds);
+		for (d = 0; d < 2; d++) {
+			if (dir[d].len > 0)
+				FD_SET(fds[1 - d], &wfds);	/* drain first */
+			else if (!dir[d].eof)
+				FD_SET(fds[d], &rfds);
+		}
 
-		retval = select(nfds, &rfds, NULL, NULL, &tv);
+		retval = select(nfds, &rfds, &wfds, NULL, &tv);
 		if (retval < 0) {
+			if (errno == EINTR)
+				continue;
+			/* EBADF etc. cannot fix themselves: do not spin */
 			perror("vtunnel: select");
-			continue;
+			return;
 		}
 
-		if (FD_ISSET(inet_sock, &rfds)) {
-			bytes = recv(inet_sock, buf, 8192, 0);
-			if (bytes < 0) {
-				sock_error("vtunnel: recv");
-				return;
-			} else if (bytes == 0) {
-				if (verbose)
-					printf("vtunnel: inet_sock closed\n");
-				return;
+		for (d = 0; d < 2; d++) {
+			if (dir[d].len == 0 && !dir[d].eof &&
+					FD_ISSET(fds[d], &rfds)) {
+				bytes = recv(fds[d], dir[d].buf,
+					sizeof(dir[d].buf), 0);
+				if (bytes < 0) {
+					if (errno == EINTR || errno == EAGAIN)
+						continue;
+					/* a reset is how many peers say goodbye */
+					if (verbose || (errno != ECONNRESET &&
+							errno != EPIPE))
+						sock_error("vtunnel: recv");
+					return;
+				} else if (bytes == 0) {
+					if (verbose)
+						printf("vtunnel: %s closed its sending side\n",
+							d == 0 ? "inet_sock" : "vsock_sock");
+					dir[d].eof = 1;
+				} else {
+					if (verbose)
+						printf("vtunnel: %s bytes read: %d\n",
+							d == 0 ? "inet_sock" : "vsock_sock", bytes);
+					dir[d].off = 0;
+					dir[d].len = bytes;
+				}
 			}
-			if (verbose)
-				printf("vtunnel: inet_sock  bytes read: %d\n",
-					bytes);
-			bytes = send(vsock_sock, buf, bytes, 0);
-			if (bytes < 0) {
-				sock_error("vtunnel: recv");
-				return;
-			} else if (bytes == 0) {
-				if (verbose)
-					printf("vtunnel: vsock_sock closed\n");
-				return;
+
+			if (dir[d].len > 0 && FD_ISSET(fds[1 - d], &wfds)) {
+				bytes = send(fds[1 - d], dir[d].buf + dir[d].off,
+					dir[d].len, MSG_DONTWAIT);
+				if (bytes < 0) {
+					if (errno == EINTR || errno == EAGAIN)
+						continue;
+					if (verbose || (errno != ECONNRESET &&
+							errno != EPIPE))
+						sock_error("vtunnel: send");
+					return;
+				}
+				dir[d].off += bytes;
+				dir[d].len -= bytes;
 			}
-			if (verbose) {
-				printf("vtunnel: vsock_sock bytes sent: %d\n",
-					bytes);
-			}
-		}
-		if (FD_ISSET(vsock_sock, &rfds)) {
-			bytes = recv(vsock_sock, buf, 8192, 0);
-			if (bytes < 0) {
-				sock_error("vtunnel: recv");
-				return;
-			} else if (bytes == 0) {
-				if (verbose)
-					printf("vtunnel: vsock_sock closed\n");
-				return;
-			}
-			if (verbose)
-				printf("vtunnel: vsock_sock bytes read: %d\n",
-					bytes);
-			bytes = send(inet_sock, buf, bytes, 0);
-			if (bytes < 0) {
-				sock_error("vtunnel: recv");
-				return;
-			} else if (bytes == 0) {
-				if (verbose)
-					printf("vtunnel: inet_sock closed\n");
-				return;
-			}
-			if (verbose) {
-				printf("vtunnel: inet_sock  bytes sent: %d\n",
-					bytes);
+
+			/* source finished and everything delivered: pass EOF on */
+			if (dir[d].eof && dir[d].len == 0 && !dir[d].shut) {
+				shutdown(fds[1 - d], SHUT_WR);
+				dir[d].shut = 1;
 			}
 		}
 	}
@@ -512,24 +548,6 @@ void process_tunnel(int inet_sock, int vsock_sock)
 		printf("vtunnel: process tunnel exiting\n");
 }
 #endif
-
-/**
- *	@brief send the whole buffer, retrying on short writes
- *	@return 0 on success, -1 on error
- */
-static int send_all(int fd, const char *buf, int len)
-{
-	int sent = 0;
-	int n;
-
-	while (sent < len) {
-		n = send(fd, buf + sent, len - sent, 0);
-		if (n <= 0)
-			return -1;
-		sent += n;
-	}
-	return 0;
-}
 
 /**
  *	@brief connect to the vsock server and request a tunnel
@@ -995,6 +1013,15 @@ int parse_cid_list(char *list)
 		allow_cids[n_allow_cids++] = (unsigned int)value;
 	}
 	return n_allow_cids > 0 ? 0 : -1;
+}
+
+/**
+ *	@brief is this st_mode acceptable for a file holding the secret?
+ *	It must be a regular file that group and others cannot access.
+ */
+int auth_file_mode_ok(unsigned int mode)
+{
+	return S_ISREG(mode) && (mode & 077) == 0;
 }
 
 /** @return 1 if a request from this CID may be served */
@@ -2306,6 +2333,18 @@ int main(int argc, char *argv[])
 			perror("vtunnel: auth file");
 			_exit(EXIT_FAILURE);
 		}
+#ifndef _WIN32
+		struct stat af_stat;
+		if (fstat(fileno(af), &af_stat) < 0) {
+			perror("vtunnel: auth file");
+			_exit(EXIT_FAILURE);
+		}
+		if (!auth_file_mode_ok(af_stat.st_mode)) {
+			fprintf(stderr, "vtunnel: auth file %s must be a regular file "
+				"not accessible by group or others (chmod 600)\n", auth_file);
+			_exit(EXIT_FAILURE);
+		}
+#endif
 		char line[LINE_BUF];
 		if (!fgets(line, sizeof(line), af)) {
 			fprintf(stderr, "vtunnel: auth file is empty\n");

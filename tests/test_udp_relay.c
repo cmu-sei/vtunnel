@@ -63,6 +63,7 @@ int main(void)
 	int n, i;
 	time_t t0;
 
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	running = 1;
 	verbose = 0;
 	udp_timeout = 60;

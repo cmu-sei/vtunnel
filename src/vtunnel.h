@@ -82,6 +82,7 @@ int compare_address(char *);
 int udp_frame_push(unsigned char *, const unsigned char *, int);
 int udp_frame_pop(unsigned char *, int *, unsigned char *, int *);
 void udp_server_relay(int, int);
+int auth_file_mode_ok(unsigned int);
 int ct_equal(const char *, const char *, size_t);
 int parse_cid_list(char *);
 int cid_allowed(unsigned int);
