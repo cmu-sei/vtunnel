@@ -592,6 +592,7 @@ void *client_handler(void *arg)
 	server_vm.svm_family = af;
 
 	local_client_fd  = *(int *)arg;
+	free(arg);
 
 	if (local_client_fd < 0)
 	{
@@ -755,6 +756,7 @@ void *server_handler(void *arg)
 	char auth[32];
 
 	vsock_client_fd = *(int *)arg;
+	free(arg);
 	memset(buf, 0, 1024);
 	memset(&dst_server, 0, sizeof(struct sockaddr_in));
 	dst_server_fd = -1;
@@ -1072,15 +1074,26 @@ void *run_as_server(void *arg)
 		}
 
 		/* pass client socket off to handler */
+		/* each handler gets its own copy of the fd: the loop variable is
+		 * overwritten by the next accept() before the thread may run */
+		int *fdp = malloc(sizeof(int));
+		if (fdp == NULL) {
+			perror("vtunnel: malloc");
+			close_socket(vsock_client_fd);
+			continue;
+		}
+		*fdp = vsock_client_fd;
 		pthread_t tunnel_thread;
 		pthread_attr_t tattr;
 		pthread_attr_init(&tattr);
 		pthread_attr_setdetachstate(&tattr, PTHREAD_CREATE_DETACHED);
 		ret = pthread_create(&tunnel_thread, &tattr,
-			server_handler, &vsock_client_fd);
- 		if (ret < 0) {
- 			perror("vtunnel: pthread_create");
+			server_handler, fdp);
+		pthread_attr_destroy(&tattr);
+ 		if (ret != 0) {
+ 			fprintf(stderr, "vtunnel: pthread_create: %s\n", strerror(ret));
 			/* close client connection */
+			free(fdp);
 			close_socket(vsock_client_fd);
  		}
 	}
@@ -1253,16 +1266,26 @@ void *run_as_client(void *arg) {
 			printf("vtunnel: received connection on %s:%d tcp\n",
 				local_address, local_port);
 
+			/* own copy of the fd for the handler (see run_as_server) */
+			int *fdp = malloc(sizeof(int));
+			if (fdp == NULL) {
+				perror("vtunnel: malloc");
+				close_socket(local_client_fd);
+				continue;
+			}
+			*fdp = local_client_fd;
 			pthread_t tunnel_thread;
 			pthread_attr_t tattr;
 			pthread_attr_init(&tattr);
 			pthread_attr_setdetachstate(&tattr,
 				PTHREAD_CREATE_DETACHED);
 			ret = pthread_create(&tunnel_thread, &tattr,
-				client_handler, &local_client_fd);
-			if (ret < 0) {
-				perror("vtunnel: pthread_create");
+				client_handler, fdp);
+			pthread_attr_destroy(&tattr);
+			if (ret != 0) {
+				fprintf(stderr, "vtunnel: pthread_create: %s\n", strerror(ret));
 				/* close client connection */
+				free(fdp);
 				close_socket(local_client_fd);
 			}
 		}
