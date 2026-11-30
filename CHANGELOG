@@ -1,3 +1,4 @@
+0.8.0 - guests default to the host cid; exact vm name match and guest-cid lookup on proxmox; --strict-port; -V/-h work without /dev/vsock; tcp relay rewrite (half-close, back-pressure); auth file must be mode 0600
 0.7.0 - udp tunnels (length-prefixed frames, one vsock connection per local sender); mandatory auth, default-deny destinations, --allow-cid, --auth-file, --udp-timeout; thread and handshake race fixes
 0.6.1 - allows dst cid of 0 and 1
 0.6.0 - uses inet_pton to verify addresses

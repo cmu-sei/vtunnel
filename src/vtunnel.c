@@ -45,6 +45,8 @@ char auth_string[32];
 char dst_address[INET_ADDRSTRLEN];
 /** for acceptable tunnel destinations */
 char accept_string[19];
+/** fail instead of trying the next port when the local port is busy */
+int strict_port;
 /** seconds without traffic before a UDP tunnel session is closed */
 int udp_timeout;
 /** CIDs allowed to connect to a server (empty = any) */
@@ -106,6 +108,8 @@ void show_usage(int exval)
 	printf("  -f, --auth-file	read the authentication string from a file\n");
 	printf("  -A, --accept		acceptable destinations, ip/prefix (server;\n");
 	printf("			default 127.0.0.1/32, use 0.0.0.0/0 to allow any)\n");
+	printf("  -S, --strict-port	fail if the local port is busy instead of using the\n");
+	printf("			next free one\n");
 	printf("  -T, --udp-timeout	close idle UDP sessions after this many seconds\n");
 	printf("			(default 60)\n");
 	printf("  -C, --allow-cid	only accept tunnel requests from these CIDs\n");
@@ -257,6 +261,77 @@ unsigned int parse_vmx(char *vmx, char *name)
 	return cid;
 }
 
+/**
+ *	@brief does this `qm list` line describe the VM called name?
+ *	The NAME column must match exactly ("web-1" must not match "web-10").
+ *	The header line has no numeric VMID and never matches.
+ *	@return 1 and *vmid if it matches, 0 otherwise
+ */
+int qm_line_matches(const char *line, const char *name, unsigned int *vmid)
+{
+	unsigned int id;
+	char vm_name[256];
+
+	if (sscanf(line, "%u %255s", &id, vm_name) != 2)
+		return 0;
+	if (strcmp(vm_name, name) != 0)
+		return 0;
+	*vmid = id;
+	return 1;
+}
+
+/**
+ *	@brief guest-cid from the "args:" line of a Proxmox VM config
+ *	(args: -device vhost-vsock-pci,guest-cid=9110)
+ *	@return the CID, or 0 if the line has none
+ */
+unsigned int qm_args_guest_cid(const char *line)
+{
+	const char *p;
+	char *end;
+	unsigned long value;
+
+	if (strncmp(line, "args:", 5) != 0)
+		return 0;
+	p = strstr(line, "guest-cid=");
+	if (!p)
+		return 0;
+	p += strlen("guest-cid=");
+	value = strtoul(p, &end, 10);
+	if (end == p || value < 3 || value > 0xFFFFFFFEul)
+		return 0;
+	return (unsigned int)value;
+}
+
+/**
+ *	@brief the vsock CID of a Proxmox VM: the guest-cid in its config if
+ *	there is one, otherwise its VMID (the convention used for new VMs)
+ */
+unsigned int qm_guest_cid(unsigned int vmid)
+{
+	char path[64];
+	char line[LINE_BUF];
+	unsigned int cid;
+	FILE *fp;
+
+	snprintf(path, sizeof(path), "/etc/pve/qemu-server/%u.conf", vmid);
+	fp = fopen(path, "r");
+	if (!fp)
+		return vmid;
+	while (fgets(line, sizeof(line), fp)) {
+		/* snapshots follow in [name] sections: only the live config counts */
+		if (line[0] == '[')
+			break;
+		cid = qm_args_guest_cid(line);
+		if (cid) {
+			fclose(fp);
+			return cid;
+		}
+	}
+	fclose(fp);
+	return vmid;
+}
+
 /*
  *      @brief Get cid of machine with given name
  *      @param name - name of vm
@@ -271,6 +346,8 @@ unsigned int get_dst_cid(char *name)
 	char vmx[LINE_BUF];
 	int line_len;
 	int ret;
+	int qm_matches = 0;
+	unsigned int qm_vmid = 0;
 
 	ret = 0;
 	cid = 1;
@@ -329,20 +406,17 @@ unsigned int get_dst_cid(char *name)
 			cid = parse_vmx(vmx, name);
 			if (cid != 1)
 				break;
-		} else if (virtio && (cid == 1)) {
-			line_len = strnlen(line, LINE_BUF);
-			line[line_len - 1] = '\0';
+		} else if (virtio) {
+			unsigned int vmid;
+
+			line[strcspn(line, "\r\n")] = '\0';
 			if (verbose) {
-				printf("vtunnel: paring qm output: '%s'\n", line);
+				printf("vtunnel: parsing qm output: '%s'\n", line);
 			}
-			if (strstr(line, name) != NULL) {
-				sscanf(line, "%u", &cid);
-			}
-			if (cid != 1) {
-				if (verbose) {
-					printf("vtunnel: cid for %s: %u\n", name, cid);
-				}
-				break;
+			/* read all of it: a second match means the name is ambiguous */
+			if (qm_line_matches(line, name, &vmid)) {
+				if (qm_matches++ == 0)
+					qm_vmid = vmid;
 			}
 		}
 #endif
@@ -356,6 +430,20 @@ unsigned int get_dst_cid(char *name)
 
 	if (ret < 0)
 		perror("vtunnel: pclose");
+
+#ifndef _WIN32
+	if (virtio && !esx) {
+		if (qm_matches > 1) {
+			printf("vtunnel: name %s matches %d VMs, refusing to guess\n",
+				name, qm_matches);
+		} else if (qm_matches == 1) {
+			cid = qm_guest_cid(qm_vmid);
+			if (verbose)
+				printf("vtunnel: cid for %s (vmid %u): %u\n",
+					name, qm_vmid, cid);
+		}
+	}
+#endif
 
 	return cid;
 }
@@ -1732,6 +1820,12 @@ void *run_as_client(void *arg) {
 		ret = bind(local_server_fd, (struct sockaddr *)&local_server,
 			sizeof(struct sockaddr));
 		if (ret < 0) {
+			if (strict_port) {
+				sock_error("vtunnel: bind");
+				fprintf(stderr, "vtunnel: could not bind %s:%d (--strict-port)\n",
+					local_address, local_port);
+				_exit(EXIT_FAILURE);
+			}
 			if (verbose)
 				printf("vtunnel: failed to bind %d\n",
 					local_port);
@@ -2059,6 +2153,7 @@ int main(int argc, char *argv[])
 		{"auth-file",	required_argument, 0, 'f'},
 		{"allow-cid",	required_argument, 0, 'C'},
 		{"udp-timeout",	required_argument, 0, 'T'},
+		{"strict-port",	no_argument, 0, 'S'},
 		{0, 0, 0, 0}
 	};
 
@@ -2074,6 +2169,7 @@ int main(int argc, char *argv[])
 	opt_C = 0;
 	auth_file[0] = '\0';
 	udp_timeout = 60;
+	strict_port = 0;
 	auth = 0;
 	running = 1;
 	long_index = 0;
@@ -2104,6 +2200,21 @@ int main(int argc, char *argv[])
 	windows = 0;
 #endif
 
+	/* -h and -V must work on any machine, including ones without /dev/vsock */
+	for (opt = 1; opt < argc; opt++) {
+		if (strcmp(argv[opt], "--") == 0)
+			break;
+		if (strcmp(argv[opt], "-V") == 0 ||
+				strcmp(argv[opt], "--version") == 0) {
+			printf("vtunnel: version %s\n", VERSION_STR);
+			fflush(stdout);
+			_exit(EXIT_SUCCESS);
+		}
+		if (strcmp(argv[opt], "-h") == 0 ||
+				strcmp(argv[opt], "--help") == 0)
+			show_usage(EXIT_SUCCESS);
+	}
+
 	/* deterime if we are a guest machine */
 #ifndef _WIN32
 	/* use ioctl to get our CID */
@@ -2115,8 +2226,10 @@ int main(int argc, char *argv[])
 	}
 	if (ioctl(vsock_dev_fd, IOCTL_VM_SOCKETS_GET_LOCAL_CID, &my_cid) < 0)
 		perror("vtunnel: ioctl IOCTL_VM_SOCKETS_GET_LOCAL_CID");
+	/* only VMCI (ESXi, VMware) answers this; plain AF_VSOCK on KVM does not,
+	 * and af then falls back to the right value below, so stay quiet */
 	if (ioctl(vsock_dev_fd, IOCTL_VMCI_SOCKETS_GET_AF_VALUE, &af) < 0)
-		perror("vtunnel: ioctl IOCTL_VMCI_SOCKETS_GET_AF_VALUE");
+		af = -1;
 
 	uname(&uts_buf);
 
@@ -2217,7 +2330,7 @@ int main(int argc, char *argv[])
 	}
 
 	struct in_addr ip;
-	while ((opt = getopt_long(argc, argv, "hVvstubl:p:n:c:r:d:a:A:f:C:T:",
+	while ((opt = getopt_long(argc, argv, "hVvstubl:p:n:c:r:d:a:A:f:C:T:S",
 			long_options, &long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -2298,6 +2411,9 @@ int main(int argc, char *argv[])
 		case 'f':
 			strncpy(auth_file, optarg, sizeof(auth_file));
 			auth_file[sizeof(auth_file) - 1] = '\0';
+			break;
+		case 'S':
+			strict_port = 1;
 			break;
 		case 'T': {
 			char *tend;
@@ -2451,6 +2567,14 @@ int main(int argc, char *argv[])
 		dst_port = local_port;
 	}
 
+	/* the README says a guest tunnels to its host unless told otherwise */
+	if (!host && !opt_c && !opt_n) {
+		dst_cid = VMADDR_CID_HOST;
+		if (verbose)
+			printf("vtunnel: not a host: defaulting to the host cid %u\n",
+				dst_cid);
+	}
+
 	if (host) {
 		if (verbose)
 			printf("vtunnel: running on a host\n");
@@ -2467,7 +2591,9 @@ int main(int argc, char *argv[])
 		/* lookup cid (only when on host) */
 		dst_cid = get_dst_cid(dst_name);
 		if (dst_cid == 1) {
-			printf("vtunnel: could not determine destination\n");
+			/* stderr: stdout is lost by _exit() when it is a pipe */
+			fprintf(stderr, "vtunnel: could not determine destination for %s\n",
+				dst_name);
 			_exit(EXIT_FAILURE);
 		}
 	}
