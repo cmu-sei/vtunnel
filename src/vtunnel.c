@@ -941,6 +941,7 @@ void *client_handler(void *arg)
 
 #ifdef _WIN32
 	pthread_t inet_thread;
+	pthread_t vsock_thread;
 	int ret;
 	int inet_args[2];
 	int vsock_args[2];
@@ -948,8 +949,8 @@ void *client_handler(void *arg)
 	inet_args[1] = vsock_client_fd;
 	ret = pthread_create(&inet_thread, NULL,
 		process_tunnel_win, (void *)&inet_args);
-	if (ret < 0) {
-		perror("vtunnel: pthread_create");
+	if (ret != 0) {
+		fprintf(stderr, "vtunnel: pthread_create: %s\n", strerror(ret));
 		/* close client connection */
 		close_socket(vsock_client_fd);
 		close_socket(local_client_fd);
@@ -959,15 +960,16 @@ void *client_handler(void *arg)
 	vsock_args[1] = local_client_fd;
 	ret = pthread_create(&vsock_thread, NULL,
 		process_tunnel_win, (void *)&vsock_args);
-	if (ret < 0) {
-		perror("vtunnel: pthread_create");
-		/* close client connection */
+	if (ret != 0) {
+		fprintf(stderr, "vtunnel: pthread_create: %s\n", strerror(ret));
+		/* closing the sockets ends the thread that is already running */
 		close_socket(vsock_client_fd);
 		close_socket(local_client_fd);
+		pthread_join(inet_thread, NULL);
 		return ((void *)0);
 	}
 
-	// wait for child threads to exist
+	/* wait for the two relay threads to finish */
 	pthread_join(inet_thread, NULL);
 	pthread_join(vsock_thread, NULL);
 #else
@@ -1367,19 +1369,23 @@ void *server_handler(void *arg)
 	inet_args[1] = vsock_client_fd;
 	ret = pthread_create(&inet_thread, NULL,
 		process_tunnel_win, (void *)&inet_args);
-	if (ret < 0) {
-		perror("vtunnel: pthread_create");
-		/* close client connection */
+	if (ret != 0) {
+		fprintf(stderr, "vtunnel: pthread_create: %s\n", strerror(ret));
 		close_socket(vsock_client_fd);
+		close_socket(dst_server_fd);
+		return ((void *)0);
 	}
 	vsock_args[0] = vsock_client_fd;
 	vsock_args[1] = dst_server_fd;
 	ret = pthread_create(&vsock_thread, NULL,
 		process_tunnel_win, (void *)&vsock_args);
-	if (ret < 0) {
-		perror("vtunnel: pthread_create");
-		/* close client connection */
+	if (ret != 0) {
+		fprintf(stderr, "vtunnel: pthread_create: %s\n", strerror(ret));
+		/* closing the sockets ends the thread that is already running */
 		close_socket(vsock_client_fd);
+		close_socket(dst_server_fd);
+		pthread_join(inet_thread, NULL);
+		return ((void *)0);
 	}
 
 	pthread_join(inet_thread, NULL);

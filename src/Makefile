@@ -68,7 +68,7 @@ esx: vtunnel-esx
 	rm ../vtunnel.tgz
 
 openwrt: vtunnel-$(CROSS:-=)
-	test -d ../../../package/vtunnel/dist/$(CROSS:-=)/ || mkdir ../../../package/vtunnel/dist/$(CROSS:-=)/
+	test -d ../../../package/vtunnel/dist/$(CROSS:-=)/ || mkdir -p ../../../package/vtunnel/dist/$(CROSS:-=)/
 	cp $(OUTDIR)/vtunnel ../../../package/vtunnel/dist/$(CROSS:-=)/
 	if [ -f ../../../bin/x86/packages/base/vtunnel_$(VERSION)_$(ARCH).ipk ]; then cp ../../../bin/x86/packages/base/vtunnel_$(VERSION)_$(ARCH).ipk ../../../package/vtunnel/dist/$(CROSS:-=)/; cp ../../../bin/x86/packages/base/vtunnel_$(VERSION)_$(ARCH).ipk ../../../package/vtunnel/dist/$(CROSS:-=)/vtunnel_$(VERSION)_$(CROSS:-=).ipk; fi
 
@@ -79,57 +79,59 @@ x86_64-Linux: vtunnel-x86_64-Linux
 x86_64-Linux-vyos: vtunnel-x86_64-Linux-vyos
 
 vtunnel-i486-openwrt-linux-musl:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel vtunnel.c $(LDFLAGS) $(CFLAGS) -m32
 
 vtunnel-x86_64-openwrt-linux-musl:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel vtunnel.c $(LDFLAGS) $(CFLAGS) 
 
 vtunnel-i486-openwrt-linux-uclibc:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel vtunnel.c $(LDFLAGS) $(CFLAGS) -m32
 
 vtunnel-x86_64-openwrt-linux-uclibc:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel vtunnel.c $(LDFLAGS) $(CFLAGS) 
 
 vtunnel-i386-Linux-static:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel vtunnel.c $(LDFLAGS) $(CFLAGS) -m32 -static
 
 vtunnel-i386-Linux:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel vtunnel.c $(LDFLAGS) $(CFLAGS) -m32
-	test -d ../dist/i386-Linux || mkdir ../dist/i386-Linux
+	test -d ../dist/i386-Linux || mkdir -p ../dist/i386-Linux
 	cp $(OUTDIR)/vtunnel ../dist/i386-Linux/
 
 vtunnel-x86_64-Linux:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel vtunnel.c $(LDFLAGS) $(CFLAGS) 
-	test -d ../dist/x86_64-Linux || mkdir ../dist/x86_64-Linux/
+	test -d ../dist/x86_64-Linux || mkdir -p ../dist/x86_64-Linux/
 	cp $(OUTDIR)/vtunnel ../dist/x86_64-Linux/
 
 vtunnel-x86_64-Linux-vyos:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel vtunnel.c $(LDFLAGS) $(CFLAGS) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
-	test -d ../dist/x86_64-Linux || mkdir ../dist/x86_64-Linux/
+	test -d ../dist/x86_64-Linux || mkdir -p ../dist/x86_64-Linux/
 	cp $(OUTDIR)/vtunnel ../dist/x86_64-Linux/
 
 vtunnel-esx:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
-	$(CC) -o $(OUTDIR)/$@ vtunnel.c $(LDFLAGS) $(CFLAGS) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
-	test -d ../dist/esx || mkdir ../dist/esx
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
+	$(CC) -o $(OUTDIR)/$@ vtunnel.c $(LDFLAGS) $(CFLAGS) -DVTUNNEL_ESX -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+	test -d ../dist/esx || mkdir -p ../dist/esx
 	cp $(OUTDIR)/$@ ../dist/esx/
 
 vtunnel-x86_64-w64-mingw32:
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel.exe vtunnel.c windows_error.c -L/usr/lib/gcc/x86_64-w64-mingw32/4.9-posix/ -lws2_32 -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static $(LDFLAGS)
-	test -d ../dist/x86_64-w64-mingw32 || mkdir ../dist/x86_64-w64-mingw32
+	test -d ../dist/x86_64-w64-mingw32 || mkdir -p ../dist/x86_64-w64-mingw32
 	cp $(OUTDIR)/vtunnel.exe ../dist/x86_64-w64-mingw32/
 
 vtunnel-i686-w64-mingw32:
+	test -d $(OUTDIR) || mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/vtunnel.exe vtunnel.c windows_error.c -L/usr/lib/gcc/i686-w64-mingw32/4.9-posix/ -lws2_32 -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static $(LDFLAGS)
-	test -d ../dist/i686-w64-mingw32 || mkdir ../dist/i686-w64-mingw32
+	test -d ../dist/i686-w64-mingw32 || mkdir -p ../dist/i686-w64-mingw32
 	cp $(OUTDIR)/vtunnel.exe ../dist/i686-w64-mingw32/
 
 clean:

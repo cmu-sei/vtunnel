@@ -60,11 +60,18 @@
   #define IOCTL_VMCI_SOCKETS_GET_AF_VALUE    0x7b8
   #include <sys/utsname.h>
   /** ESXi 5.5 and 6.0 do not have 2.24 so we need to link older one */
+  #if defined(VTUNNEL_ESX) && defined(__x86_64__)
   __asm__(".symver memcpy,memcpy@GLIBC_2.2.5");
+  #endif
   #define sock_error perror
 #endif
 
 /** Buffer size for VMX config file */
+/* vmci_sockets.h (Windows) does not define the well known host CID */
+#ifndef VMADDR_CID_HOST
+#define VMADDR_CID_HOST 2
+#endif
+
 #define LINE_BUF        1024
 
 void print_help(int);
