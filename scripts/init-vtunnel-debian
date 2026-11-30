@@ -15,7 +15,7 @@ PATH="/sbin:/bin:/usr/sbin:/usr/bin"
 
 DAEMON=/bin/vtunnel
 PIDFILE=/var/run/vtunnel.pid
-OPTS=-s
+OPTS="-s -f /etc/vtunnel/auth"
 
 test -x $DAEMON || exit 5
 

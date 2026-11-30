@@ -4,9 +4,11 @@
 
 [Unit]
 Description=vsocket tunnel
+# the server refuses to start without a secret (see README: Authentication)
+ConditionPathExists=/etc/vtunnel/auth
 
 [Service]
-ExecStart=/bin/vtunnel -s
+ExecStart=/bin/vtunnel -s -f /etc/vtunnel/auth
 
 [Install]
 WantedBy=multi-user.target

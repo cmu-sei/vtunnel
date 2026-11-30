@@ -12,7 +12,7 @@ on property:vtunnel.stop=daemon
     setprop vtunnel.stop none
     stop vtunnel
 
-service vtunnel /system/bin/vtunnel -s
+service vtunnel /system/bin/vtunnel -s -f /data/vtunnel/auth
     class main
     seclabel u:r:su:s0
 
