@@ -11,6 +11,8 @@ PROG=/bin/vtunnel
 USE_PROCD=1
 
 start_service() {	
+	# an image built with the package has no secret until the first start
+	[ -s /etc/vtunnel/auth ] || /bin/vtunnel-create-secret
 	procd_open_instance
 	procd_set_param command "$PROG" -s -f /etc/vtunnel/auth
 	procd_set_param respawn

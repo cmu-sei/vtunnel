@@ -48,7 +48,7 @@ include $(TOPDIR)/rules.mk
 
 # Name and release number of this package
 PKG_NAME:=vtunnel
-PKG_RELEASE:=0.6.1
+PKG_RELEASE:=0.9.0
 
 # This specifies the directory where we're going to build the program.
 # The root build directory, $(BUILD_DIR), is by default the build_mipsel
@@ -110,6 +110,7 @@ endef
 define Package/vtunnel/install
 	$(INSTALL_DIR) $(1)/bin/
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/vtunnel $(1)/bin/
+	$(INSTALL_BIN) ./scripts/vtunnel-create-secret $(1)/bin/
 	$(INSTALL_DIR) $(1)/etc/init.d/
 	$(INSTALL_BIN) ./scripts/init-vtunnel-openwrt $(1)/etc/init.d/vtunnel
 endef
@@ -118,6 +119,7 @@ endef
 define Package/vtunnel/postinst
 #!/bin/sh
 if [ -z "$${IPKG_INSTROOT}" ]; then
+	/bin/vtunnel-create-secret || true
 	echo "Enabling rc.d symlink for vtunnel"
 	/etc/init.d/vtunnel enable
 fi

@@ -1,0 +1,9 @@
+#!/bin/sh
+# vtunnel needs a shared secret before it can start; create one if there is none.
+set -e
+case "$1" in
+	configure)
+		/bin/vtunnel-create-secret || echo "vtunnel: could not create /etc/vtunnel/auth; see the README" >&2
+		;;
+esac
+exit 0

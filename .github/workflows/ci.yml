@@ -54,8 +54,39 @@ jobs:
           test -s dist/x86_64-w64-mingw32/vtunnel.exe
           test -s dist/i686-w64-mingw32/vtunnel.exe
 
-      - name: CHANGELOG matches the Makefile version
+      - name: CHANGELOG, OpenWrt package and Doxygen versions match src/Makefile
         run: |
           version=$(sed -n 's/^VERSION=//p' src/Makefile)
           head -1 CHANGELOG | grep -q "^${version} - " ||
             { echo "CHANGELOG does not start with ${version}"; head -1 CHANGELOG; exit 1; }
+          grep -q "^PKG_RELEASE:=${version}$" Makefile ||
+            { echo "Makefile (OpenWrt) PKG_RELEASE is not ${version}"; grep PKG_RELEASE Makefile; exit 1; }
+          grep -q "^PROJECT_NUMBER *= \"${version}\"" Doxyfile ||
+            { echo "Doxyfile PROJECT_NUMBER is not ${version}"; grep PROJECT_NUMBER Doxyfile; exit 1; }
+
+  debian-package:
+    name: Debian package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the package
+        run: make -C src debian-x86_64-Linux
+
+      - name: The package carries the helper and an executable postinst
+        run: |
+          deb=$(ls dist/x86_64-Linux/vtunnel-*.deb)
+          dpkg-deb -c "$deb" | grep -q ' ./bin/vtunnel-create-secret$'
+          mkdir control && dpkg-deb -e "$deb" control
+          test -x control/postinst
+
+      # The service refuses to start without a secret, so installing must create one
+      # and keep it when the package is installed again.
+      - name: Installing creates the secret and the service uses it
+        run: |
+          sudo dpkg -i dist/x86_64-Linux/vtunnel-*.deb
+          test "$(sudo stat -c %a /etc/vtunnel/auth)" = 600
+          sudo systemctl cat vtunnel.service | grep -q -- '-f /etc/vtunnel/auth'
+          sum=$(sudo cksum /etc/vtunnel/auth)
+          sudo dpkg -i dist/x86_64-Linux/vtunnel-*.deb
+          test "$(sudo cksum /etc/vtunnel/auth)" = "$sum"

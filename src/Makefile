@@ -156,8 +156,10 @@ debian:
 	mkdir -p vtunnel-$(VERSION)/bin/
 	mkdir -p vtunnel-$(VERSION)/lib/systemd/system/
 	cp ../DEBIAN/control  vtunnel-$(VERSION)/DEBIAN/
+	install -m 755 ../DEBIAN/postinst vtunnel-$(VERSION)/DEBIAN/
 	sed -i "s/VERSION/$(VERSION)/"  vtunnel-$(VERSION)/DEBIAN/control
 	cp $(OUTDIR)/vtunnel vtunnel-$(VERSION)/bin/
+	install -m 755 ../scripts/vtunnel-create-secret vtunnel-$(VERSION)/bin/
 	cp ../scripts/vtunnel.path vtunnel-$(VERSION)/lib/systemd/system/
 	cp ../scripts/vtunnel.service vtunnel-$(VERSION)/lib/systemd/system/
 	dpkg -b vtunnel-$(VERSION)
@@ -176,8 +178,10 @@ debian-vyos:
 	mkdir -p vtunnel-$(VERSION)-vyos/etc/init.d/
 	mkdir -p vtunnel-$(VERSION)-vyos/bin/
 	cp ../DEBIAN/control  vtunnel-$(VERSION)-vyos/DEBIAN/
+	install -m 755 ../DEBIAN/postinst vtunnel-$(VERSION)-vyos/DEBIAN/
 	sed -i "s/0.5.0/$(VERSION)/"  vtunnel-$(VERSION)-vyos/DEBIAN/control
 	cp $(OUTDIR)/vtunnel vtunnel-$(VERSION)-vyos/bin/
+	install -m 755 ../scripts/vtunnel-create-secret vtunnel-$(VERSION)-vyos/bin/
 	cp ../scripts/init-vtunnel-debian vtunnel-$(VERSION)-vyos/etc/init.d/vtunnel
 	chmod +x vtunnel-$(VERSION)-vyos/etc/init.d/vtunnel
 	dpkg -b vtunnel-$(VERSION)-vyos
@@ -198,6 +202,7 @@ rpm:
 	mkdir -p vtunnel-$(VERSION)/bin/
 	mkdir -p vtunnel-$(VERSION)/lib/systemd/system/
 	install -m 755 ../bin/vtunnel vtunnel-$(VERSION)/bin/
+	install -m 755 ../scripts/vtunnel-create-secret vtunnel-$(VERSION)/bin/
 	install -m 755 ../scripts/vtunnel.path vtunnel-$(VERSION)/lib/systemd/system/
 	install -m 755 ../scripts/vtunnel.service vtunnel-$(VERSION)/lib/systemd/system/
 	tar czvf vtunnel-$(VERSION).tar.gz vtunnel-$(VERSION)/
