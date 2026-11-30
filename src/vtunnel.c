@@ -1848,9 +1848,6 @@ int main(int argc, char *argv[])
 	/* writing to a peer that already closed must fail with EPIPE, not kill
 	 * the whole process (and every other tunnel) */
 	signal(SIGPIPE, SIG_IGN);
-	/* writing to a peer that already closed must fail with EPIPE, not kill
-	 * the whole process (and every other tunnel) */
-	signal(SIGPIPE, SIG_IGN);
 #endif
 
 	/* if server mode, bind vsock and loop until exit */
