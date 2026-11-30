@@ -16,7 +16,7 @@ VTUNNEL_TAG=vtunnel
 case "$1" in
 	start)
 		if [ -z "$(pidof -xs "${VTUNNEL}")" ]; then
-			/sbin/watchdog.sh -d -s "${VTUNNEL_TAG}" "${VTUNNEL} -s"
+			/sbin/watchdog.sh -d -s "${VTUNNEL_TAG}" "${VTUNNEL} -s -f /etc/vtunnel/auth"
 			echo "vtunnel started"
 		else
 			echo "vtunnel already running"

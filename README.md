@@ -58,17 +58,22 @@ make vyos
 
 # Usage for vtunnel
 ```
-Usage:  vtunnel [--server] [--auth <string>] [--verbose]
+Usage:  vtunnel --server (--auth <string>|--auth-file <path>) [--accept <ip/prefix>]
+		[--allow-cid <cid,...>] [--verbose]
 	vtunnel [--name <vm_name>|--cid <#>] [--tcp|--udp] [--local-ip <ip>]
 		<--local-port <port>|--dst-port <port>> [--dst-ip <ip>]
-		[--auth <string>] [--background]
+		(--auth <string>|--auth-file <path>) [--background]
+
+An authentication string is required in both modes (there is no default).
+Prefer --auth-file: --auth is visible in the process list.
+A server only relays to 127.0.0.1 unless --accept allows more.
 
 Options:
   -h, --help		print this help and exit
   -v, --verbose		print verbose output
   -V, --version		print version and exit
   -s, --server		program will run in server mode
-  -t, --tcp		tunnel will be TCP (default
+  -t, --tcp		tunnel will be TCP (default)
   -u, --udp 		tunnel will be UDP
   -b, --background	daemonize and return bound port
   -l, --local-ip	local bind address for the tunnel
@@ -77,13 +82,21 @@ Options:
   -c, --cid		cid of destination machine
   -r, --dst-ip		tunnel destination address
   -d, --dst-port	tunnel destination port
-  -a, --auth		authentication string
-  -A, --accept		acceptable destination
+  -a, --auth		authentication string (max 126 chars)
+  -f, --auth-file	read the authentication string from a file
+  -A, --accept		acceptable destinations, ip/prefix (server;
+			default 127.0.0.1/32, use 0.0.0.0/0 to allow any)
+  -S, --strict-port	fail if the local port is busy instead of using the
+			next free one
+  -T, --udp-timeout	close idle UDP sessions after this many seconds
+			(default 60)
+  -C, --allow-cid	only accept tunnel requests from these CIDs
+			(server; comma separated, default any)
 ```
 
 # Usage for server mode
 ```
-vtunnel -s [-b]
+vtunnel -s -f /etc/vtunnel/auth [-A <ip/prefix>] [-C <cid,...>] [-b]
 ```
 This program will listen on a VSOCK port for a tunnel request to instruct it.
 Each tunnel request will be handled by a new thread so that multiple tunnels
@@ -91,7 +104,14 @@ can be configured at the same time. It will continue to process an infinite
 number of tunnel requests until the process is killed.
 
 It currently listens on VSOCK port 6666.
-	
+
+By default a server only relays to `127.0.0.1`. Use `-A <ip/prefix>` to allow
+a range (`-A 10.0.0.0/24`; `-A 0.0.0.0/0` allows any destination) and
+`-C <cid,...>` to serve only requests from those VMs; a request from any other
+CID is refused and logged. On a host the server cannot be told apart from a
+guest's, so treat everything a guest can reach through it as reachable by any
+process in that guest that knows the secret.
+
 # Usage for client mode
 On guest:
 ```
@@ -106,8 +126,8 @@ accepted it will connect to the vtunnel server process using VSOCK. It will pass
 the settings for destination address, destination port, and protocol. Once the
 server process confirms that the destination of the tunnel is setup on the
 server side, the client will forward begin to accept connections on a local IP
-socket. The specific port to be bound locally with IP may very from that passed
-by the user if the requested port is already bound. The client will continue to
+socket. The specific port to be bound locally with IP may vary from that passed
+by the user if the requested port is already bound (use `-S` to fail instead). The client will continue to
 accept additional connections until the process is killed.
 
 If you need two tunnels at once, setup multiple vtunnel client instances.
@@ -116,14 +136,45 @@ The local and destination IP addresses will default to 127.0.0.1. The local and
 destination ports will default to each other, and as such one of the two is
 required.
 
-When running on a guest, the destination machine's CID will be set to the
-value for a host, which is 2. When running on a host, the CID must be either
-passed as an argument or else the name argument becomes mandatory as it will be
-used to look the CID using esxcli or vmrun.exe depoending upon the host's
-operating system. On qemu it seems that the host is set as 0 instead on 2, so
-on those systems, we set the host CID to 0 instead of 2.
+When running on a guest, the destination machine's CID defaults to the value
+for a host, which is 2 (verified on KVM/QEMU with vhost-vsock). When running on
+a host, the CID must be either passed as an argument or else the name argument
+becomes mandatory as it will be used to look up the CID using esxcli, vmrun.exe
+or `qm list` depending upon the host's operating system. The name must match
+exactly; on Proxmox it is the VM name and the CID is the `guest-cid` in the VM's
+config, or the VMID if there is none (see below).
 
 It will output one line indicating the address and procotol on which it bound
+
+# Authentication
+An authentication string is required by both the server and the client; there is
+no default. Put it in a file readable only by its owner and pass `-f`, because
+`-a` shows it in the process list:
+```
+install -d -m 700 /etc/vtunnel
+head -c 24 /dev/urandom | base64 > /etc/vtunnel/auth && chmod 600 /etc/vtunnel/auth
+```
+The file must be a regular file that group and others cannot access (on Windows
+this is not checked: restrict it to the service account). The secret is never
+sent: the server opens each connection with a random challenge and the client
+answers with an HMAC-SHA256 of the challenge and the requested destination, so
+an answer cannot be replayed for another connection or destination. **Version
+0.9.0 is not compatible with earlier versions**, so upgrade both ends together;
+a mismatch fails with a clear message.
+
+# UDP tunnels
+`-u` tunnels UDP. Each datagram (up to 65535 bytes) is sent over the vsock
+stream with a length prefix, and one vsock connection is kept for each local
+sender so replies return to the right place; idle senders are closed after
+`-T` seconds (default 60). Both ends must be 0.7.0 or newer.
+
+# On Proxmox / KVM
+Proxmox has no vsock option of its own: give each VM a vhost-vsock device whose
+CID is its VMID, then `-n <vm name>` works on the host (as root, it runs `qm list`):
+```
+qm set 9110 --args '-device vhost-vsock-pci,guest-cid=9110'
+vtunnel -n vm-name -f /etc/vtunnel/auth -p 10022 -d 22
+```
 
 # On ESXi
 The installation tarball contains a firewall configuration for vtunnel. It will
@@ -132,20 +183,20 @@ you wish to connect to the vtunnel entrance via an external system, such as the
 EMMET VM running ansible.
 Example:
 ```
-/bin/vtunnel-esx -l 172.16.1.120 -p 10010 -d 22 -n blue.centos6.test -b
+/bin/vtunnel-esx -f /etc/vtunnel/auth -l 172.16.1.120 -p 10010 -d 22 -n blue.centos6.test -b
 ```
 
 # On Windows as a service
 This executable can run as a Windows service. To install the service:
 ```
-sc create vtunnel binpath= "c:\program files\exercise\vtunnel-x86_64-w64-mingw32.exe --server --background" start= auto
+sc create vtunnel binpath= "c:\program files\exercise\vtunnel-x86_64-w64-mingw32.exe --server --auth-file c:\programdata\vtunnel\auth --background" start= auto
 sc failure vtunnel reset= 1 actions= restart/1000
 sc start vtunnel
 ```
 or, to create a tunnel outbound from the Windows guest:
 ```
 sc create vtunnel binpath= "c:\program files\exercise\vtunnel-x86_64-w64-mingw32
-.exe --dst-port 22 --background" start= auto
+.exe --dst-port 22 --auth-file c:\programdata\vtunnel\auth --background" start= auto
 sc failure vtunnel reset= 1 actions= restart/1000
 sc start vtunnel
 ```
@@ -170,8 +221,10 @@ Tunnels to threads:
 # Threads on Linux
 When running as either a client or a server, there is one main thread that will
 always be running. One additional thread is created for each tunnel. This thread
-will use `select()` to monitor the sockets for data that can be read. When one
-of the sockets closes, the thread will close the other socket and exit.
+uses `select()` with a separate buffer for each direction, so a slow reader on
+one side does not stall the other. When one side closes its sending end, that is
+passed on with `shutdown()` and the other direction keeps flowing until it ends
+too, so request/response protocols that half-close still get their reply.
 
 ```
 Tunnels to threads:
@@ -194,10 +247,9 @@ to localhost on the host.
 
 # TODO
 * Adding support for logging to a file
-* Implement/test UDP tunneling
-
-Copyright 2018 Carnegie Mellon University. See LICENSE.txt for terms.
-
+* The server does not prove itself to the client (the hypervisor already decides which CID answers)
+* Per-guest secrets; rate limiting of failed attempts; IPv6
+* The Windows and ESXi builds are only compiled in CI, not run
 
 # Testing
 The unit tests need no network, VM or `/dev/vsock`. Each one includes `src/vtunnel.c` and
@@ -209,3 +261,5 @@ make -C tests
 ```
 The same tests run in GitHub Actions together with a build of every target (`.github/workflows/ci.yml`).
 Tunnels between a real host and guest are not covered by CI because they need vsock.
+
+Copyright 2018 Carnegie Mellon University. See LICENSE.txt for terms.

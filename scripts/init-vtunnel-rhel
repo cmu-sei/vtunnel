@@ -20,7 +20,7 @@
 ### END INIT INFO
 
 DAEMON=/bin/vtunnel
-ARGS="-s -b"
+ARGS="-s -b -f /etc/vtunnel/auth"
 
 case "$1" in
 	start)
