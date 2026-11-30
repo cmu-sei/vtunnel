@@ -796,6 +796,58 @@ int compare_address(char *address)
 }
 
 /**
+ *	@brief parse a tunnel request "<auth> <ip> <port> <tcp|udp>"
+ *	Every field is length-checked against its destination buffer; the
+ *	request must be NUL-terminated and contain exactly four fields.
+ *	@param req - request text (modified: tokenised in place)
+ *	@return 0 if valid, -1 otherwise (outputs are then unspecified)
+ */
+int parse_request(char *req, char *auth, size_t auth_size,
+	char *addr, size_t addr_size, int *port, char *proto,
+	size_t proto_size)
+{
+	char *save = NULL;
+	char *tok;
+	char *end;
+	long value;
+
+	/* auth */
+	tok = strtok_r(req, " \t\r\n", &save);
+	if (tok == NULL || strlen(tok) >= auth_size)
+		return -1;
+	strcpy(auth, tok);
+
+	/* destination address */
+	tok = strtok_r(NULL, " \t\r\n", &save);
+	if (tok == NULL || strlen(tok) >= addr_size)
+		return -1;
+	strcpy(addr, tok);
+
+	/* destination port */
+	tok = strtok_r(NULL, " \t\r\n", &save);
+	if (tok == NULL)
+		return -1;
+	value = strtol(tok, &end, 10);
+	if (*end != '\0' || value < 1 || value > 65535)
+		return -1;
+	*port = (int)value;
+
+	/* protocol */
+	tok = strtok_r(NULL, " \t\r\n", &save);
+	if (tok == NULL || strlen(tok) >= proto_size)
+		return -1;
+	if (strcmp(tok, "tcp") != 0 && strcmp(tok, "udp") != 0)
+		return -1;
+	strcpy(proto, tok);
+
+	/* nothing may follow */
+	if (strtok_r(NULL, " \t\r\n", &save) != NULL)
+		return -1;
+
+	return 0;
+}
+
+/**
  *	@brief handles vsock connections that request tunnels
  */
 void *server_handler(void *arg)
@@ -823,8 +875,8 @@ void *server_handler(void *arg)
 		_exit(EXIT_FAILURE);
 	}
 
-	/* read destination */
-	bytes = recv(vsock_client_fd, buf, 1024, 0);
+	/* read destination (leave room for the terminating NUL) */
+	bytes = recv(vsock_client_fd, buf, sizeof(buf) - 1, 0);
 	if (bytes < 0) {
 		sock_error("vtunnel: recv");
 		close_socket(vsock_client_fd);
@@ -841,8 +893,10 @@ void *server_handler(void *arg)
 	memset(proto, 0, 4);
 	memset(auth, 0, 32);
 
-	ret = sscanf(buf, "%s %s %d %s", auth, dst_address, &dst_port, proto);
-	if (ret != 4) {
+	buf[bytes] = '\0';
+	ret = parse_request(buf, auth, sizeof(auth), dst_address,
+		sizeof(dst_address), &dst_port, proto, sizeof(proto));
+	if (ret != 0) {
 		printf("vtunnel: did not receive valid destination\n");
 
 		memset(buf, 0, 1024);
@@ -1791,6 +1845,12 @@ int main(int argc, char *argv[])
 	signal(SIGTERM, (void *)kill_handler);
 	signal(SIGQUIT, (void *)kill_handler);
 	signal(SIGHUP, SIG_IGN);
+	/* writing to a peer that already closed must fail with EPIPE, not kill
+	 * the whole process (and every other tunnel) */
+	signal(SIGPIPE, SIG_IGN);
+	/* writing to a peer that already closed must fail with EPIPE, not kill
+	 * the whole process (and every other tunnel) */
+	signal(SIGPIPE, SIG_IGN);
 #endif
 
 	/* if server mode, bind vsock and loop until exit */

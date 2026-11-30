@@ -78,6 +78,7 @@ char *ui2ip(unsigned int);
 unsigned int createBitmask(const char *);
 int check_address(char *);
 int compare_address(char *);
+int parse_request(char *, char *, size_t, char *, size_t, int *, char *, size_t);
 void *server_handler(void *);
 void *run_as_server(void *);
 void *run_as_client(void *);
