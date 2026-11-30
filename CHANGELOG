@@ -1,3 +1,4 @@
+0.9.1 - windows: uses AF_VSOCK from the virtio-win driver when VMCI is absent (KVM); windows relay closes each socket once; listen backlog 128 (bursts of 30 connections were refused)
 0.9.0 - challenge-response authentication (HMAC-SHA256): the secret is no longer sent; request line read with a deadline; not compatible with earlier versions
 0.8.0 - guests default to the host cid; exact vm name match and guest-cid lookup on proxmox; --strict-port; -V/-h work without /dev/vsock; tcp relay rewrite (half-close, back-pressure); auth file must be mode 0600
 0.7.0 - udp tunnels (length-prefixed frames, one vsock connection per local sender); mandatory auth, default-deny destinations, --allow-cid, --auth-file, --udp-timeout; thread and handshake race fixes

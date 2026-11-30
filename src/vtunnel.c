@@ -774,41 +774,47 @@ int recv_line(int fd, char *buf, int size, int timeout_sec)
 void *process_tunnel_win(void *args)
 {
 	int *socks = (int *)args;
-	int sock1 = *socks;
-	int sock2 = socks[1];
+	int src = socks[0];
+	int dst = socks[1];
 	int bytes;
 	char buf[8192];
 
-	/* while read from vsock, write to ip socket */
+	/*
+	 * Copy src -> dst. The two threads of a tunnel must never close a socket:
+	 * each used to close "the other" one, so a socket was closed twice, and
+	 * Windows reuses handle numbers at once, so the second close could hit the
+	 * next connection's new socket. They only shutdown(); the handler closes
+	 * both sockets exactly once, after both threads have ended.
+	 */
 	while (running) {
-		bytes = recv(sock1, buf, 8192, 0);
+		bytes = recv(src, buf, sizeof(buf), 0);
 		if (bytes < 0) {
-			sock_error("vtunnel: recv");
-			close_socket(sock2);
-			return ((void *)0);
+			/* a reset is how many peers say goodbye */
+			if (verbose || WSAGetLastError() != WSAECONNRESET)
+				sock_error("vtunnel: recv");
+			break;
 		} else if (bytes == 0) {
-			printf("vtunnel: socket closed\n");
-			close_socket(sock2);
+			if (verbose)
+				printf("vtunnel: socket closed\n");
+			/* pass the EOF on and let the other direction finish (half-close) */
+			shutdown(dst, SD_SEND);
 			return ((void *)0);
 		}
 		if (verbose)
 			printf("vtunnel: bytes read: %d\n", bytes);
 
-		bytes = send(sock2, buf, bytes, 0);
-		if (bytes < 0) {
-			sock_error("vtunnel: send");
-			close_socket(sock1);
-			return ((void *)0);
-		} else if (bytes == 0) {
-			printf("vtunnel: socket closed\n");
-			close_socket(sock1);
-			return ((void *)0);
+		if (send_all(dst, buf, bytes) != 0) {
+			if (verbose || WSAGetLastError() != WSAECONNRESET)
+				sock_error("vtunnel: send");
+			break;
 		}
-		if (verbose) {
+		if (verbose)
 			printf("vtunnel: bytes sent: %d\n", bytes);
-		}
 	}
 
+	/* error or stop: wake the other thread, which is blocked in recv() */
+	shutdown(src, SD_BOTH);
+	shutdown(dst, SD_BOTH);
 	return ((void *)0);
 }
 #else
@@ -1252,16 +1258,20 @@ void *client_handler(void *arg)
 		process_tunnel_win, (void *)&vsock_args);
 	if (ret != 0) {
 		fprintf(stderr, "vtunnel: pthread_create: %s\n", strerror(ret));
-		/* closing the sockets ends the thread that is already running */
+		/* stop the thread that is already running, then close once */
+		shutdown(vsock_client_fd, SD_BOTH);
+		shutdown(local_client_fd, SD_BOTH);
+		pthread_join(inet_thread, NULL);
 		close_socket(vsock_client_fd);
 		close_socket(local_client_fd);
-		pthread_join(inet_thread, NULL);
 		return ((void *)0);
 	}
 
-	/* wait for the two relay threads to finish */
+	/* wait for the two relay threads to finish, then close each socket once */
 	pthread_join(inet_thread, NULL);
 	pthread_join(vsock_thread, NULL);
+	close_socket(local_client_fd);
+	close_socket(vsock_client_fd);
 #else
 	process_tunnel(local_client_fd, vsock_client_fd);
 
@@ -1308,7 +1318,6 @@ int check_address(char *address_string)
 		sock_error("vtunnel: WSAStringToAddress");
 		return -1;
 	}
-	printf("%d\n", winip.sin_addr.s_addr);
 	netip = winip.sin_addr.s_addr;
 #endif
 	char *end;
@@ -1355,6 +1364,28 @@ int compare_address(char *address)
 		return 0;
 	else
 		return -1;
+}
+
+/** pending connections a listening socket may queue (a backlog of 10 refused bursts of 30) */
+#define LISTEN_BACKLOG	128
+
+/** address family of AF_VSOCK on Linux and in the Windows virtio-vsock driver (viosock) */
+#define AF_VSOCK_NUMBER	40
+
+/**
+ *	@brief choose the address family for vsock on Windows
+ *	VMware's VMCI is tried first, so VMware hosts and guests behave as before.
+ *	Without VMCI (KVM, Proxmox), Windows' own AF_VSOCK from the virtio-win
+ *	"viosock" driver is used if a socket of that family can be created.
+ *	@param vmci_af - what VMCISock_GetAFValue() returned (-1 if there is no VMCI)
+ *	@param af_vsock_ok - non-zero if socket(AF_VSOCK_NUMBER, ...) succeeded
+ *	@return the family to use, or -1 if there is no vsock transport at all
+ */
+int pick_vsock_af(int vmci_af, int af_vsock_ok)
+{
+	if (vmci_af != -1)
+		return vmci_af;
+	return af_vsock_ok ? AF_VSOCK_NUMBER : -1;
 }
 
 /**
@@ -1686,15 +1717,19 @@ void *server_handler(void *arg)
 		process_tunnel_win, (void *)&vsock_args);
 	if (ret != 0) {
 		fprintf(stderr, "vtunnel: pthread_create: %s\n", strerror(ret));
-		/* closing the sockets ends the thread that is already running */
+		/* stop the thread that is already running, then close once */
+		shutdown(vsock_client_fd, SD_BOTH);
+		shutdown(dst_server_fd, SD_BOTH);
+		pthread_join(inet_thread, NULL);
 		close_socket(vsock_client_fd);
 		close_socket(dst_server_fd);
-		pthread_join(inet_thread, NULL);
 		return ((void *)0);
 	}
 
 	pthread_join(inet_thread, NULL);
 	pthread_join(vsock_thread, NULL);
+	close_socket(dst_server_fd);
+	close_socket(vsock_client_fd);
 #else
 	process_tunnel(dst_server_fd, vsock_client_fd);
 
@@ -1749,8 +1784,8 @@ void *run_as_server(void *arg)
 		_exit(EXIT_FAILURE);
 	}
 
-	/* listen on vsock server for up backlog of 10 connections */
-	ret = listen(vsock_server_fd, 10);
+	/* a burst of connections must not be refused while the accept loop spawns threads */
+	ret = listen(vsock_server_fd, LISTEN_BACKLOG);
 	if (ret < 0) {
 		sock_error("vtunnel: listen");
 		close_socket(vsock_server_fd);
@@ -2182,7 +2217,7 @@ void *run_as_client(void *arg) {
 	/* listen */
 	if (!udp) {
 		/* begin to listen on local ip socket */
-		ret = listen(local_server_fd, 10);
+		ret = listen(local_server_fd, LISTEN_BACKLOG);
 		if (ret < 0) {
 			sock_error("vtunnel: listen");
 			_exit(EXIT_FAILURE);
@@ -2434,6 +2469,7 @@ int main(int argc, char *argv[])
 	int opt_d;
 	int opt_A;
 	int opt_C;
+	int vsock_fallback;
 	char auth_file[256];
 
 #ifdef _WIN32
@@ -2478,6 +2514,7 @@ int main(int argc, char *argv[])
 	opt_d = 0;
 	opt_A = 0;
 	opt_C = 0;
+	vsock_fallback = 0;
 	auth_file[0] = '\0';
 	udp_timeout = 60;
 	strict_port = 0;
@@ -2570,17 +2607,32 @@ int main(int argc, char *argv[])
 
 #else
 	WSADATA wsa_data;
-	WSAStartup(MAKEWORD(1,1), &wsa_data);
+	WSAStartup(MAKEWORD(2,2), &wsa_data);
 	af = VMCISock_GetAFValue();
 	if (af == -1) {
-		printf("vtunnel: VMCISock_GetAFValue() fail %d\n", af);
-	}
-	my_cid = VMCISock_GetLocalCID();
-	if (af == -1) {
-		printf("vtunnel: VMCISock_GetLocalCID() fail %u\n", my_cid);
+		/* no VMCI: not VMware. On KVM the virtio-win "viosock" driver provides
+		 * AF_VSOCK; see whether a socket of that family can be created */
+		SOCKET probe = socket(AF_VSOCK_NUMBER, SOCK_STREAM, 0);
+		int probe_ok = (probe != INVALID_SOCKET);
+		int probe_err = probe_ok ? 0 : WSAGetLastError();
+
+		if (probe_ok)
+			closesocket(probe);
+		af = pick_vsock_af(af, probe_ok);
+		if (af == -1) {
+			printf("vtunnel: no vsock transport: VMCI is not present and AF_VSOCK "
+				"failed (WSA error %d); on KVM install the virtio-win "
+				"VirtIO Socket driver\n", probe_err);
+		} else {
+			vsock_fallback = 1;
+			/* the local CID cannot be read without VMCI; it is not needed to tunnel */
+			my_cid = VMADDR_CID_ANY;
+		}
+	} else {
+		my_cid = VMCISock_GetLocalCID();
 	}
 #endif
-	if (my_cid == VMADDR_CID_ANY) {
+	if (my_cid == VMADDR_CID_ANY && !vsock_fallback) {
 		/* we might be a host or we might be a client without virtio device */
 		printf("vtunnel: my_cid %u is VMADDR_CID_ANY\n", my_cid);
 	}
@@ -2803,6 +2855,8 @@ int main(int argc, char *argv[])
 	if (verbose)
 		printf("vtunnel: authentication string set (%d characters)\n",
 			(int)strlen(auth_string));
+	if (verbose && vsock_fallback)
+		printf("vtunnel: no VMCI; using AF_VSOCK from the virtio vsock driver\n");
 
 	/*Handle kill signals*/
 #ifndef _WIN32
