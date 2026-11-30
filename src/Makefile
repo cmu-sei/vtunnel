@@ -194,10 +194,8 @@ vyos: x86_64-Linux-vyos debian-vyos
 .ONESHELL: rpm
 
 rpm:
-	mkdir -p ../rpmbuild/{RPMS,SRPMS,BUILD,SOURCES,SPECS,tmp}
-	cp ../rpmmacros ~/
+	mkdir -p ../rpmbuild/RPMS ../rpmbuild/SRPMS ../rpmbuild/BUILD ../rpmbuild/SOURCES ../rpmbuild/SPECS ../rpmbuild/tmp
 	cd ../rpmbuild
-	sed -i "s:PATH:`pwd`:" ~/.rpmmacros
 	mkdir -p vtunnel-$(VERSION)
 	mkdir -p vtunnel-$(VERSION)/bin/
 	mkdir -p vtunnel-$(VERSION)/lib/systemd/system/
@@ -209,21 +207,18 @@ rpm:
 	mv vtunnel-$(VERSION).tar.gz SOURCES/
 	cp ../vtunnel.spec SPECS/
 	sed -i "s/0.0.0/$(VERSION)/g" SPECS/vtunnel.spec
-	rpmbuild -bb --target $(ARCH) SPECS/vtunnel.spec
+	rpmbuild --define "_topdir `pwd`" --define "_tmppath `pwd`/tmp" -bb --target $(ARCH) SPECS/vtunnel.spec
 	cd -
-	rm -rf ../rpmbuild ../.rpmmacros
 
 rpm-x86_64-Linux: ARCH=x86_64
 rpm-i386-Linux: ARCH=i386
 
 rpm-x86_64-Linux: x86_64-Linux rpm
 	cp ../rpmbuild/RPMS/x86_64/vtunnel-$(VERSION)-1.*.x86_64.rpm ../dist/x86_64-Linux/
-	cp ../rpmbuild/RPMS/x86_64/vtunnel-debuginfo-$(VERSION)-1.*.x86_64.rpm ../dist/x86_64-Linux/
 	rm -rf ../rpmbuild
 
 rpm-i386-Linux: i386-Linux rpm
 	cp ../rpmbuild/RPMS/i386/vtunnel-$(VERSION)-1.*.i386.rpm ../dist/i386-Linux/
-	cp ../rpmbuild/RPMS/i386/vtunnel-debuginfo-$(VERSION)-1.*.i386.rpm ../dist/i386-Linux/
 	rm -rf ../rpmbuild
 
 

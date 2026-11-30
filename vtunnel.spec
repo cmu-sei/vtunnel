@@ -13,7 +13,8 @@ Source0:	%{name}-%{version}.tar.gz
 %description
 vsock tunnel
 
-#%global debug_package %{nil}
+# the binary is built before rpmbuild runs, so there is nothing to extract debuginfo from
+%global debug_package %{nil}
 
 %prep
 %autosetup
