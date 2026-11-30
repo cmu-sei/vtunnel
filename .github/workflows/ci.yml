@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Unit tests (AddressSanitizer + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Recent kernels randomise memory more widely than AddressSanitizer
+      # supports, which makes every sanitized binary crash on start.
+      - name: Let AddressSanitizer run on this runner
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      # No network, no VM and no /dev/vsock needed: the tests include
+      # src/vtunnel.c and drive it with socketpair()s.
+      - name: Run the offline unit tests
+        run: make -C tests
+
+  build:
+    name: Build every target
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Windows cross compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+
+      - name: Linux x86_64 (warnings are errors)
+        run: |
+          make -C src CC="gcc -Werror" vtunnel-x86_64-Linux
+          ./bin/vtunnel -V
+
+      - name: ESX
+        run: make -C src vtunnel-esx
+
+      - name: Windows x86_64 and i686 (cross-compiled, not run)
+        run: |
+          make -C src vtunnel-x86_64-w64-mingw32 vtunnel-i686-w64-mingw32
+          test -s dist/x86_64-w64-mingw32/vtunnel.exe
+          test -s dist/i686-w64-mingw32/vtunnel.exe
+
+      - name: CHANGELOG matches the Makefile version
+        run: |
+          version=$(sed -n 's/^VERSION=//p' src/Makefile)
+          head -1 CHANGELOG | grep -q "^${version} - " ||
+            { echo "CHANGELOG does not start with ${version}"; head -1 CHANGELOG; exit 1; }

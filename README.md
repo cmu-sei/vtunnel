@@ -198,3 +198,14 @@ to localhost on the host.
 
 Copyright 2018 Carnegie Mellon University. See LICENSE.txt for terms.
 
+
+# Testing
+The unit tests need no network, VM or `/dev/vsock`. Each one includes `src/vtunnel.c` and
+exercises the real code (request parser, destination policy, SHA-256/HMAC authentication,
+the TCP and UDP relays over `socketpair()`s, Proxmox name lookup) under AddressSanitizer and
+UBSan:
+```
+make -C tests
+```
+The same tests run in GitHub Actions together with a build of every target (`.github/workflows/ci.yml`).
+Tunnels between a real host and guest are not covered by CI because they need vsock.
