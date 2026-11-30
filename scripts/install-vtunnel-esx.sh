@@ -9,6 +9,11 @@ if [ $? -eq 1 ]; then
   /etc/init.d/vtunnel enable
   esxcli network firewall refresh
 fi
+if [ ! -s /etc/vtunnel/auth ]; then
+  echo "WARNING: /etc/vtunnel/auth does not exist, so vtunnel will not start."
+  echo "         Create it (mode 600) with the secret the clients use. /etc is not kept"
+  echo "         across reboots on ESXi unless the file is part of vtunnel.tgz."
+fi
 /etc/init.d/vtunnel restart
 /etc/init.d/vtunnel status
 esxcli network firewall refresh

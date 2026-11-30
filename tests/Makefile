@@ -13,6 +13,7 @@ test: $(addprefix $(BUILD)/,$(TESTS))
 		echo "== $$t: $$(echo "$$out" | tail -1)"; \
 	done
 	@sh ./test_cli.sh $(BUILD)/vtunnel_cli | tail -1 | sed 's/^/== test_cli: /'
+	@sh ./test_secret.sh ../scripts/vtunnel-create-secret | tail -1 | sed 's/^/== test_secret: /'
 
 
 $(BUILD)/vtunnel_cli: ../src/vtunnel.c ../src/vtunnel.h

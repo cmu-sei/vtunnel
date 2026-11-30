@@ -162,6 +162,12 @@ an answer cannot be replayed for another connection or destination. **Version
 0.9.0 is not compatible with earlier versions**, so upgrade both ends together;
 a mismatch fails with a clear message.
 
+The Debian and RPM packages and the OpenWrt package create `/etc/vtunnel/auth` when they
+are installed, if there is none, with `/bin/vtunnel-create-secret` (32 random characters,
+mode 600; an existing secret is never replaced). Each machine gets its **own** secret, so copy
+the server's file to every machine that runs a client. On ESXi nothing is created: `/etc` is
+not kept across reboots there, so put the file in `vtunnel.tgz` or recreate it at boot.
+
 # UDP tunnels
 `-u` tunnels UDP. Each datagram (up to 65535 bytes) is sent over the vsock
 stream with a length prefix, and one vsock connection is kept for each local
