@@ -144,6 +144,14 @@ source: clean
 doc:
 	cd ..; doxygen Doxyfile; cd -
 
+man: vtunnel.8
+
+# the binary must exist: build it first (make x86_64-Linux, or make linux)
+vtunnel.8: $(OUTDIR)/vtunnel
+	mkdir -p $(MAN)
+	help2man -N -s 8 -p vtunnel -o $(MAN)/$@ -n "tunnel TCP and UDP over vsock" $(OUTDIR)/vtunnel
+	gzip -k -f $(MAN)/$@
+
 rpms: rpm-x86_64-Linux rpm-i386-Linux
 debians: debian-x86_64-Linux debian-i386-Linux vyos
 
