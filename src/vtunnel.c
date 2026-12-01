@@ -1820,6 +1820,21 @@ void *run_as_server(void *arg)
 
 	/* accept loop */
 	while (running) {
+#ifdef _WIN32
+		/*
+		 * Block in accept() instead of select()ing first. With the virtio-win
+		 * VirtIO Socket driver (100.103.104.30200), select() reports a
+		 * listening socket readable once per arriving connection, not while
+		 * connections are queued: after two connections arrive together the
+		 * loop stays one connection behind for good, accepting each client
+		 * only after the next one has arrived and the earlier one has given
+		 * up. A non-blocking listener that drains the queue does not help
+		 * either, because accepted sockets then stay non-blocking even after
+		 * FIONBIO is cleared. A blocking accept() works with both VMCI and
+		 * viosock; the service stop handler ends this thread, so the loop
+		 * does not need a timeout to notice that.
+		 */
+#else
 		fd_set rfds;
 		struct timeval tv;
 		int nfds;
@@ -1844,6 +1859,7 @@ void *run_as_server(void *arg)
 		} else {
 			continue;
 		}
+#endif
 
 		int vsock_client_fd;
 		/** sockaddr_vm for vmci client connecting to here */

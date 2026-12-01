@@ -48,7 +48,7 @@ include $(TOPDIR)/rules.mk
 
 # Name and release number of this package
 PKG_NAME:=vtunnel
-PKG_RELEASE:=0.9.1
+PKG_RELEASE:=0.9.2
 
 # This specifies the directory where we're going to build the program.
 # The root build directory, $(BUILD_DIR), is by default the build_mipsel

@@ -191,9 +191,12 @@ ISO provides (install it, and give the VM a vhost-vsock device, see "On Proxmox 
 Tested on Windows Server 2022 under Proxmox: a Windows **client** (guest to host) tunnels to a
 Linux server on the host (`vtunnel.exe -f auth -c 2 -p 10022 -d 22`): 4,800 of 4,800 connections
 in bursts of 30, 8 MiB through it with an identical checksum, a wrong secret and a destination
-outside the server's range are refused. A Windows **server** reached from the host does not work
-yet: the host's connection is reset by the Windows vsock stack, cause unknown. The local CID is
-not available without VMCI, so it is shown as unknown.
+outside the server's range are refused. A Windows **server** reached from the
+host works too (`vtunnel.exe --server --auth-file C:\path\auth --background`, installed as a
+service): Windows' own sshd banner through it, 300 sequential connections, 300 in bursts of 30,
+8 MiB with an identical checksum. Run it as a service or scheduled task: a process started from
+an ssh session ends with that session. The local CID is not available without VMCI, so it is
+shown as unknown.
 
 # On ESXi
 The installation tarball contains a firewall configuration for vtunnel. It will
