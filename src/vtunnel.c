@@ -377,7 +377,10 @@ unsigned int get_dst_cid(char *name)
 		/* continue if cid found or first line of output */
 		if ((cid != 1) || (strncmp(line, "Total", 5) == 0))
 			continue;
-		line[strnlen(line, LINE_BUF) - 1] = '\0';
+		/* strip the line ending; the old "strlen - 1" wrote line[-1] for a
+		 * line starting with NUL and cut the last character of a final line
+		 * without a newline */
+		line[strcspn(line, "\r\n")] = '\0';
 		snprintf(vmx, LINE_BUF, "\"%s\"", line);
 		cid = parse_vmx(vmx, name);
 		if (verbose)
