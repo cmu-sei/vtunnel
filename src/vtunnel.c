@@ -2337,7 +2337,7 @@ VOID WINAPI ServiceCtrlHandler(DWORD CtrlCode)
 		/* Perform tasks necessary to stop the service here  */
 		running = 0;
 
-		DWORD dwExitCode;
+		DWORD dwExitCode = NO_ERROR;
 		TerminateThread(hThread, dwExitCode);
 
 		g_ServiceStatus.dwControlsAccepted = 0;
