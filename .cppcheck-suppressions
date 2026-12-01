@@ -1,0 +1,5 @@
+# cppcheck suppressions, used by the lint job in .github/workflows/ci.yml.
+# One entry per reviewed false positive or excluded file, each with its reason.
+
+# VMware's vendor header (open-vm-tools): not our code, kept as shipped.
+*:src/vmci_sockets.h
