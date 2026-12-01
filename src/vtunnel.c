@@ -2573,7 +2573,7 @@ int main(int argc, char *argv[])
 			break;
 		if (strcmp(argv[opt], "-V") == 0 ||
 				strcmp(argv[opt], "--version") == 0) {
-			printf("vtunnel: version %s\n", VERSION_STR);
+			printf("vtunnel %s\n", VERSION_STR);
 			fflush(stdout);
 			_exit(EXIT_SUCCESS);
 		}
@@ -2719,7 +2719,7 @@ int main(int argc, char *argv[])
 			show_usage(EXIT_SUCCESS);
 			break;
 		case 'V':
-			printf("vtunnel: version %s\n", VERSION_STR);
+			printf("vtunnel %s\n", VERSION_STR);
 			fflush(stdout);	/* _exit() does not flush */
 			_exit(EXIT_SUCCESS);
 			break;
