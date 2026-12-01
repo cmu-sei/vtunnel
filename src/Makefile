@@ -29,8 +29,8 @@
 #	DM18-1221
 #
 
-VERSION_STR="\"0.9.1\""
-VERSION=0.9.1
+VERSION_STR="\"0.9.2\""
+VERSION=0.9.2
 
 # check whether we are cross compiling for openwrt
 ifdef CROSS
