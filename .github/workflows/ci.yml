@@ -29,6 +29,58 @@ jobs:
       - name: Run the offline unit tests
         run: make -C tests
 
+  lint:
+    name: Static analysis (gcc -fanalyzer, cppcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cppcheck and the Windows cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppcheck gcc-mingw-w64-x86-64
+
+      # The default exploded-graph budget makes the analyzer give up part way
+      # through vtunnel.c ("analysis bailed out early"); 50 covers the whole
+      # file in a few seconds.
+      #
+      # Two passes: -O2 deletes some defects before the analyzer sees them (an
+      # unchecked malloc() passed to memcpy() goes unreported), -O0 keeps them.
+      # -O0 reports two false "use of uninitialized value" paths: w[] in
+      # sha256_block() (filled by the loop above it) and the challenge line in
+      # hex_decode() (recv_line() NUL-terminates what it read), so that one
+      # check is left to the -O2 pass, where it is clean.
+      - name: gcc -fanalyzer (Linux)
+        run: |
+          gcc --version | head -1
+          gcc -fanalyzer --param=analyzer-bb-explosion-factor=50 -O2 -Werror \
+            -DVERSION_STR='"lint"' -c src/vtunnel.c -o /dev/null
+          gcc -fanalyzer --param=analyzer-bb-explosion-factor=50 -O0 -Werror \
+            -Wno-analyzer-use-of-uninitialized-value \
+            -DVERSION_STR='"lint"' -c src/vtunnel.c -o /dev/null
+
+      # -Wno-analyzer-fd-leak: the analyzer does not know closesocket() and
+      # treats SOCKET (unsigned) INVALID_SOCKET as a valid descriptor, so it
+      # reports a leak of the AF_VSOCK probe socket in main() that cannot
+      # happen. The Linux run above still checks descriptor leaks.
+      - name: gcc -fanalyzer (Windows paths, x86_64-w64-mingw32)
+        run: |
+          for f in src/vtunnel.c src/windows_error.c; do
+            x86_64-w64-mingw32-gcc -fanalyzer --param=analyzer-bb-explosion-factor=50 \
+              -Wno-analyzer-fd-leak -O2 -Werror -D_POSIX -DVERSION_STR='"lint"' \
+              -c "$f" -o /dev/null
+          done
+
+      # Warning class only; style findings are not blocking (yet).
+      - name: cppcheck (Linux and Windows configurations)
+        run: |
+          cppcheck --version
+          for cfg in -U_WIN32 -D_WIN32; do
+            cppcheck --enable=warning --error-exitcode=1 --inline-suppr \
+              --suppressions-list=.cppcheck-suppressions \
+              -DVERSION_STR=\"lint\" "$cfg" src/vtunnel.c src/windows_error.c
+          done
+
   build:
     name: Build every target
     runs-on: ubuntu-latest

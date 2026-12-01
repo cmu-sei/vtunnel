@@ -377,7 +377,10 @@ unsigned int get_dst_cid(char *name)
 		/* continue if cid found or first line of output */
 		if ((cid != 1) || (strncmp(line, "Total", 5) == 0))
 			continue;
-		line[strnlen(line, LINE_BUF) - 1] = '\0';
+		/* strip the line ending; the old "strlen - 1" wrote line[-1] for a
+		 * line starting with NUL and cut the last character of a final line
+		 * without a newline */
+		line[strcspn(line, "\r\n")] = '\0';
 		snprintf(vmx, LINE_BUF, "\"%s\"", line);
 		cid = parse_vmx(vmx, name);
 		if (verbose)
@@ -2353,7 +2356,7 @@ VOID WINAPI ServiceCtrlHandler(DWORD CtrlCode)
 		/* Perform tasks necessary to stop the service here  */
 		running = 0;
 
-		DWORD dwExitCode;
+		DWORD dwExitCode = NO_ERROR;
 		TerminateThread(hThread, dwExitCode);
 
 		g_ServiceStatus.dwControlsAccepted = 0;
@@ -2664,8 +2667,8 @@ int main(int argc, char *argv[])
 		file = fopen("/sys/devices/virtual/dmi/id/sys_vendor", "r");
 		if (file) {
 			int ret;
-			ret = fscanf(file, "%s", line);
-			if (ret) {
+			ret = fscanf(file, "%255s", line);
+			if (ret == 1) {
 				if ((strncmp(line, "QEMU", 4) == 0) || (strncmp(line, "VMware", 6) == 0)) {
 					printf("vtunnel: verified running on a virtual machine\n");
 					guest = 1;
