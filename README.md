@@ -182,6 +182,19 @@ qm set 9110 --args '-device vhost-vsock-pci,guest-cid=9110'
 vtunnel -n vm-name -f /etc/vtunnel/auth -p 10022 -d 22
 ```
 
+# On Windows guests on KVM / Proxmox
+vtunnel first asks VMware's VMCI for the vsock address family, as before. Without VMCI it
+uses Windows' own `AF_VSOCK` (family 40), which the **VirtIO Socket driver** from the
+[virtio-win](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/)
+ISO provides (install it, and give the VM a vhost-vsock device, see "On Proxmox / KVM").
+
+Tested on Windows Server 2022 under Proxmox: a Windows **client** (guest to host) tunnels to a
+Linux server on the host (`vtunnel.exe -f auth -c 2 -p 10022 -d 22`): 4,800 of 4,800 connections
+in bursts of 30, 8 MiB through it with an identical checksum, a wrong secret and a destination
+outside the server's range are refused. A Windows **server** reached from the host does not work
+yet: the host's connection is reset by the Windows vsock stack, cause unknown. The local CID is
+not available without VMCI, so it is shown as unknown.
+
 # On ESXi
 The installation tarball contains a firewall configuration for vtunnel. It will
 open 1000 ports on the ESXi host, 10000-10999. Use a port within this range if

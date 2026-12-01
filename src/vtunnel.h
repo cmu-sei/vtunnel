@@ -116,6 +116,7 @@ void auth_mac_hex(const char *, const unsigned char *, const char *, int, const 
 int parse_challenge(const char *, unsigned char *);
 int fill_random(unsigned char *, size_t);
 int recv_line(int, char *, int, int);
+int pick_vsock_af(int, int);
 int ct_equal(const char *, const char *, size_t);
 int parse_cid_list(char *);
 int cid_allowed(unsigned int);
