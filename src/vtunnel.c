@@ -2648,8 +2648,8 @@ int main(int argc, char *argv[])
 		file = fopen("/sys/devices/virtual/dmi/id/sys_vendor", "r");
 		if (file) {
 			int ret;
-			ret = fscanf(file, "%s", line);
-			if (ret) {
+			ret = fscanf(file, "%255s", line);
+			if (ret == 1) {
 				if ((strncmp(line, "QEMU", 4) == 0) || (strncmp(line, "VMware", 6) == 0)) {
 					printf("vtunnel: verified running on a virtual machine\n");
 					guest = 1;
